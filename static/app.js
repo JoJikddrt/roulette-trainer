@@ -47,11 +47,12 @@ function updateCells(state) {
       : null;
     probabilityElement.textContent =
       probability === null || probability === undefined ? '' : formatPercent(probability);
-    button.classList.remove('gold', 'silver', 'bright', 'blue-outline');
+    button.classList.remove('gold', 'silver', 'bronze', 'dim', 'blue-outline');
     if (probability !== null && probability !== undefined) {
-      if (probability > 80) button.classList.add('gold');
-      else if (probability >= 50) button.classList.add('silver');
-      else if (probability >= 20) button.classList.add('bright');
+      if (probability >= 50) button.classList.add('gold');
+      else if (probability >= 25) button.classList.add('silver');
+      else if (probability >= 10) button.classList.add('bronze');
+      if (probability < 1) button.classList.add('dim');
     }
     const absence = state.absence ? state.absence[number] : 0;
     if (absence > 100) button.classList.add('blue-outline');

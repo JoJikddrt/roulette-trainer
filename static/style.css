@@ -234,8 +234,13 @@ main {
   border-color: #c0c0c0;
 }
 
-.cell.bright {
-  filter: brightness(1.4);
+.cell.bronze {
+  box-shadow: 0 0 10px 2px #cd7f32;
+  border-color: #cd7f32;
+}
+
+.cell.dim {
+  filter: brightness(0.55) saturate(0.6);
 }
 
 .cell.blue-outline {

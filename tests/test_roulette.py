@@ -175,6 +175,38 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(payload['stats']['total_skips'], 1)
         self.assertEqual(payload['events'][1]['prediction'], '5')
 
+    def test_pattern_breaks_after_skip(self):
+        self.add_spins(['5', '9', '5', '9'])
+        self.db.add_skip()
+        state = self.db.add_spin('9')
+        self.assertEqual(state['pattern'], 'вся история')
+
+    def test_pattern_works_inside_new_segment(self):
+        self.add_spins(['5', '9'])
+        self.db.add_skip()
+        state = self.add_spins(['5', '9', '5', '9'])
+        self.assertIn('длина 2', state['pattern'])
+
+    def test_session_marker_breaks_pattern(self):
+        self.add_spins(['5', '9', '5', '9'])
+        self.db.add_session_marker()
+        state = self.db.add_spin('9')
+        self.assertEqual(state['pattern'], 'вся история')
+        self.assertEqual(state['stats']['total_skips'], 0)
+
+    def test_skip_with_missed_count(self):
+        state = self.db.add_skip(5)
+        self.assertEqual(state['stats']['total_skips'], 1)
+        self.assertEqual(self.db.events()[-1]['missed'], 5)
+        self.db.add_skip()
+        self.assertIsNone(self.db.events()[-1]['missed'])
+
+    def test_invalid_missed_count(self):
+        with self.assertRaises(ValueError):
+            self.db.add_skip(-1)
+        with self.assertRaises(ValueError):
+            self.db.add_skip('abc')
+
 
 if __name__ == '__main__':
     unittest.main()

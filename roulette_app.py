@@ -59,42 +59,64 @@ class RouletteDB:
             'number TEXT, '
             'prediction TEXT, '
             'prediction_top3 TEXT, '
+            'missed INTEGER, '
             'created_at TEXT NOT NULL)'
         )
+        columns = [row[1] for row in self.conn.execute('PRAGMA table_info(events)').fetchall()]
+        if 'missed' not in columns:
+            self.conn.execute('ALTER TABLE events ADD COLUMN missed INTEGER')
         self.conn.commit()
 
     def close(self):
         self.conn.close()
 
-    def spin_sequence(self):
-        rows = self.conn.execute(
-            "SELECT number FROM events WHERE type = 'spin' ORDER BY id"
-        ).fetchall()
-        return [row[0] for row in rows]
+    def event_rows(self):
+        return self.conn.execute('SELECT type, number FROM events ORDER BY id').fetchall()
 
-    def pattern_followers(self, seq):
-        if len(seq) < 2:
+    def segments(self):
+        segments = [[]]
+        for event_type, number in self.event_rows():
+            if event_type == 'spin':
+                segments[-1].append(number)
+            else:
+                segments.append([])
+        return segments
+
+    def pattern_followers(self, segments):
+        if len(segments[-1]) < 2:
             return None
+        numbers_segments = segments
+        color_segments = [[color_of(number) for number in segment] for segment in segments]
+        parity_segments = [[parity_of(number) for number in segment] for segment in segments]
         views = [
-            ('числам', seq),
-            ('цветам', [color_of(number) for number in seq]),
-            ('чётности', [parity_of(number) for number in seq]),
+            ('числам', numbers_segments),
+            ('цветам', color_segments),
+            ('чётности', parity_segments),
         ]
-        for view_name, view in views:
-            max_length = min(4, len(seq) - 1)
+        for view_name, view_segments in views:
+            current_view = view_segments[-1]
+            current_numbers = numbers_segments[-1]
+            current_length = len(current_view)
+            max_length = min(4, current_length - 1)
             for length in range(max_length, 0, -1):
-                suffix = view[-length:]
+                suffix = current_view[-length:]
                 followers = []
-                for start in range(0, len(seq) - length):
-                    if view[start:start + length] == suffix:
-                        followers.append(seq[start + length])
+                for start in range(0, current_length - length):
+                    if current_view[start:start + length] == suffix:
+                        followers.append(current_numbers[start + length])
+                for previous_view, previous_numbers in zip(
+                    view_segments[:-1], numbers_segments[:-1]
+                ):
+                    for start in range(0, len(previous_view) - length):
+                        if previous_view[start:start + length] == suffix:
+                            followers.append(previous_numbers[start + length])
                 if followers:
                     label = f'шаблон по {view_name}, длина {length}'
                     return followers, label, length
         return None
 
     def prediction(self):
-        seq = self.spin_sequence()
+        seq = [number for event_type, number in self.event_rows() if event_type == 'spin']
         if not seq:
             return {
                 'top3': [],
@@ -111,7 +133,7 @@ class RouletteDB:
             counts[number] += 1
         scores = {number: counts[number] + 1 for number in NUMBERS}
         label = 'вся история'
-        found = self.pattern_followers(seq)
+        found = self.pattern_followers(self.segments())
         if found is not None:
             followers, label, length = found
             bonus = length * PATTERN_BONUS_PER_LENGTH
@@ -180,12 +202,29 @@ class RouletteDB:
         self.conn.commit()
         return self.state()
 
-    def add_skip(self):
+    def add_skip(self, missed=None):
+        if missed is not None:
+            try:
+                missed = int(missed)
+            except (TypeError, ValueError):
+                raise ValueError('Количество пропущенных спинов должно быть целым числом')
+            if missed < 0:
+                raise ValueError('Количество пропущенных спинов не может быть отрицательным')
         self.conn.execute(
-            "INSERT INTO events (type, created_at) VALUES ('skip', ?)", (now_iso(),)
+            "INSERT INTO events (type, missed, created_at) VALUES ('skip', ?, ?)",
+            (missed, now_iso()),
         )
         self.conn.commit()
         return self.state()
+
+    def add_session_marker(self):
+        row = self.conn.execute('SELECT type FROM events ORDER BY id DESC LIMIT 1').fetchone()
+        if row is None or row[0] in ('skip', 'session'):
+            return
+        self.conn.execute(
+            "INSERT INTO events (type, created_at) VALUES ('session', ?)", (now_iso(),)
+        )
+        self.conn.commit()
 
     def undo_last(self):
         row = self.conn.execute('SELECT MAX(id) FROM events').fetchone()
@@ -216,6 +255,8 @@ class RouletteDB:
         for event_type, number, prediction, prediction_top3 in rows:
             if event_type == 'skip':
                 total_skips += 1
+                continue
+            if event_type == 'session':
                 continue
             total_spins += 1
             if prediction is None:
@@ -252,7 +293,7 @@ class RouletteDB:
 
     def events(self):
         rows = self.conn.execute(
-            'SELECT id, type, number, prediction, prediction_top3, created_at'
+            'SELECT id, type, number, prediction, prediction_top3, missed, created_at'
             ' FROM events ORDER BY id'
         ).fetchall()
         return [
@@ -262,7 +303,8 @@ class RouletteDB:
                 'number': row[2],
                 'prediction': row[3],
                 'prediction_top3': json.loads(row[4]) if row[4] else [],
-                'created_at': row[5],
+                'missed': row[5],
+                'created_at': row[6],
             }
             for row in rows
         ]
@@ -302,7 +344,7 @@ class RouletteHandler(BaseHTTPRequestHandler):
             if path == '/api/spin':
                 self.send_json(self.db.add_spin(self.read_body().get('number')))
             elif path == '/api/skip':
-                self.send_json(self.db.add_skip())
+                self.send_json(self.db.add_skip(self.read_body().get('missed')))
             elif path == '/api/undo':
                 self.send_json(self.db.undo_last())
             elif path == '/api/export':
@@ -348,6 +390,7 @@ def main():
     data_dir = Path(os.environ.get('ROULETTE_DATA_DIR', BASE_DIR / 'data'))
     data_dir.mkdir(parents=True, exist_ok=True)
     db = RouletteDB(data_dir / 'roulette.db')
+    db.add_session_marker()
     RouletteHandler.db = db
     RouletteHandler.data_dir = data_dir
     server = HTTPServer(('127.0.0.1', port), RouletteHandler)

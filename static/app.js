@@ -84,10 +84,17 @@ async function sendSpin(number) {
 }
 
 async function sendSkip() {
+  const input = document.getElementById('skip-missed');
+  const missed = input.value === '' ? null : Number(input.value);
   try {
-    const state = await post('/api/skip');
+    const state = await post('/api/skip', missed === null ? {} : { missed });
     render(state);
-    setStatus('Пропуск записан');
+    input.value = '';
+    setStatus(
+      missed === null
+        ? 'Пропуск записан (количество неизвестно)'
+        : `Пропуск записан: ${missed} спинов`
+    );
   } catch (error) {
     setStatus(error.message);
   }

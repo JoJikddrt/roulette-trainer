@@ -144,6 +144,23 @@ main {
   color: #e8e8e8;
 }
 
+.skip-missed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #a7b0ba;
+  font-size: 14px;
+}
+
+.skip-missed input {
+  width: 100px;
+  background: #14181d;
+  color: #e8e8e8;
+  border: 1px solid #46525f;
+  border-radius: 6px;
+  padding: 8px;
+}
+
 .next-prediction {
   margin: 12px 0 0;
   color: #f0c060;

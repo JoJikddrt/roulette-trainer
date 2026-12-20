@@ -87,6 +87,42 @@ main {
   max-width: 700px;
 }
 
+.colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  color: #a7b0ba;
+}
+
+.color-prob {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  color: #fff;
+}
+
+.color-value {
+  font-size: 18px;
+  font-weight: bold;
+}
+
+.zero-prob-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.zero-prob {
+  background: #0e7a3d;
+  color: #fff;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-weight: bold;
+}
+
 .next-prediction {
   margin: 12px 0 0;
   color: #f0c060;

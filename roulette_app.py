@@ -53,33 +53,15 @@ class RouletteDB:
     def close(self):
         self.conn.close()
 
-    def counts(self):
-        rows = self.conn.execute(
-            "SELECT number, COUNT(*) FROM events WHERE type = 'spin' GROUP BY number"
-        ).fetchall()
-        return {number: count for number, count in rows}
-
-    def top(self, counts, total, limit=3, pattern='общая частота'):
-        ordered = sorted(counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0])))
-        return [
-            {
-                'number': number,
-                'count': count,
-                'probability': round(100 * count / total, 1),
-                'pattern': pattern,
-            }
-            for number, count in ordered[:limit]
-        ]
-
     def spin_sequence(self):
         rows = self.conn.execute(
             "SELECT number FROM events WHERE type = 'spin' ORDER BY id"
         ).fetchall()
         return [row[0] for row in rows]
 
-    def pattern_top(self, seq, limit=3):
+    def pattern_followers(self, seq):
         if len(seq) < 2:
-            return []
+            return None
         views = [
             ('числам', seq),
             ('цветам', [color_of(number) for number in seq]),
@@ -94,36 +76,59 @@ class RouletteDB:
                     if view[start:start + length] == suffix:
                         followers.append(seq[start + length])
                 if followers:
-                    counts = {}
-                    for number in followers:
-                        counts[number] = counts.get(number, 0) + 1
-                    total = len(followers)
-                    ordered = sorted(
-                        counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0]))
-                    )
-                    label = f'шаблон по {view_name}, длина {length}'
-                    return [
-                        {
-                            'number': number,
-                            'count': count,
-                            'probability': round(100 * count / total, 1),
-                            'pattern': label,
-                        }
-                        for number, count in ordered[:limit]
-                    ]
-        return []
+                    return followers, f'шаблон по {view_name}, длина {length}'
+        return None
+
+    def prediction(self):
+        seq = self.spin_sequence()
+        found = self.pattern_followers(seq)
+        if found is not None:
+            followers, label = found
+        else:
+            followers, label = seq, 'общая частота'
+        if not followers:
+            return {
+                'top3': [],
+                'colors': [],
+                'zero_probability': None,
+                'double_zero_probability': None,
+                'pattern': label,
+            }
+        total = len(followers)
+        counts = {}
+        color_counts = {'red': 0, 'black': 0, 'green': 0}
+        for number in followers:
+            counts[number] = counts.get(number, 0) + 1
+            color_counts[color_of(number)] += 1
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0])))
+        top3 = [
+            {
+                'number': number,
+                'count': count,
+                'probability': round(100 * count / total, 1),
+                'pattern': label,
+            }
+            for number, count in ordered[:3]
+        ]
+        colors = [
+            {'color': color, 'probability': round(100 * color_counts[color] / total, 1)}
+            for color in ('red', 'black', 'green')
+        ]
+        return {
+            'top3': top3,
+            'colors': colors,
+            'zero_probability': round(100 * counts.get('0', 0) / total, 1),
+            'double_zero_probability': round(100 * counts.get('00', 0) / total, 1),
+            'pattern': label,
+        }
 
     def add_spin(self, number):
         number = str(number)
         if number not in NUMBERS:
             raise ValueError(f'Недопустимое число: {number}')
-        top = self.pattern_top(self.spin_sequence())
-        if not top:
-            counts = self.counts()
-            total = sum(counts.values())
-            top = self.top(counts, total) if total else []
-        prediction = top[0]['number'] if top else None
-        prediction_top3 = [item['number'] for item in top]
+        top3 = self.prediction()['top3']
+        prediction = top3[0]['number'] if top3 else None
+        prediction_top3 = [item['number'] for item in top3]
         self.conn.execute(
             "INSERT INTO events (type, number, prediction, prediction_top3, created_at)"
             " VALUES ('spin', ?, ?, ?, ?)",
@@ -178,14 +183,14 @@ class RouletteDB:
         }
 
     def state(self):
-        top3 = self.pattern_top(self.spin_sequence())
-        if not top3:
-            counts = self.counts()
-            total = sum(counts.values())
-            top3 = self.top(counts, total) if total else []
+        prediction = self.prediction()
         return {
             'last20': self.last_feed(),
-            'top3': top3,
+            'top3': prediction['top3'],
+            'colors': prediction['colors'],
+            'zero_probability': prediction['zero_probability'],
+            'double_zero_probability': prediction['double_zero_probability'],
+            'pattern': prediction['pattern'],
             'stats': self.stats(),
         }
 

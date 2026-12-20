@@ -110,6 +110,28 @@ class RouletteDBTest(unittest.TestCase):
             state = self.db.add_spin(number)
         self.assertEqual(state['top3'][0]['pattern'], 'общая частота')
 
+    def test_color_and_zero_probabilities(self):
+        for number in ['1', '2', '0']:
+            state = self.db.add_spin(number)
+        colors = {item['color']: item['probability'] for item in state['colors']}
+        self.assertEqual(colors['red'], 33.3)
+        self.assertEqual(colors['black'], 33.3)
+        self.assertEqual(colors['green'], 33.3)
+        self.assertEqual(state['zero_probability'], 33.3)
+        self.assertEqual(state['double_zero_probability'], 0.0)
+        self.assertEqual(state['pattern'], 'общая частота')
+
+    def test_pattern_drives_color_and_zero_probabilities(self):
+        for number in ['5', '9', '5', '9']:
+            state = self.db.add_spin(number)
+        colors = {item['color']: item['probability'] for item in state['colors']}
+        self.assertEqual(colors['red'], 100.0)
+        self.assertEqual(colors['black'], 0.0)
+        self.assertEqual(colors['green'], 0.0)
+        self.assertEqual(state['zero_probability'], 0.0)
+        self.assertEqual(state['double_zero_probability'], 0.0)
+        self.assertIn('числам', state['pattern'])
+
 
 if __name__ == '__main__':
     unittest.main()

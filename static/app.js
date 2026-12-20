@@ -4,6 +4,7 @@ const ROWS = [
   [1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34],
 ];
 const RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+const COLOR_TITLES = { red: 'Красное', black: 'Чёрное', green: 'Зелёное (0/00)' };
 
 function colorClass(number) {
   const value = String(number);
@@ -82,6 +83,10 @@ function numberChip(number, extraClass) {
   return chip;
 }
 
+function formatPercent(value) {
+  return value === null ? '—' : `${value}%`;
+}
+
 function renderTop3(top3) {
   const container = document.getElementById('top3');
   container.replaceChildren();
@@ -113,18 +118,46 @@ function renderTop3(top3) {
     `Следующий прогноз: число ${first.number} (${first.probability}%) — ${first.pattern}.`;
 }
 
+function renderColors(colors) {
+  const container = document.getElementById('colors');
+  container.replaceChildren();
+  if (!colors.length) {
+    container.textContent = 'Недостаточно данных.';
+    return;
+  }
+  for (const item of colors) {
+    const element = document.createElement('div');
+    element.className = `color-prob ${item.color}`;
+    const label = document.createElement('span');
+    label.textContent = COLOR_TITLES[item.color];
+    const value = document.createElement('span');
+    value.className = 'color-value';
+    value.textContent = `${item.probability}%`;
+    element.append(label, value);
+    container.append(element);
+  }
+}
+
+function renderZeros(state) {
+  document.getElementById('zero-prob').textContent = `0 — ${formatPercent(state.zero_probability)}`;
+  document.getElementById('double-zero-prob').textContent =
+    `00 — ${formatPercent(state.double_zero_probability)}`;
+  document.getElementById('pattern-label').textContent = state.top3.length
+    ? `Основа прогноза: ${state.pattern}.`
+    : '';
+}
+
 function renderStats(stats) {
   const container = document.getElementById('stats');
   container.replaceChildren();
-  const percent = (value) => (value === null ? '—' : `${value}%`);
   const items = [
     ['Выпало спинов', stats.total_spins],
     ['Пропусков', stats.total_skips],
     ['Прогнозов сделано', stats.predictions],
     ['Точных прогнозов', stats.correct_predictions],
-    ['Точность прогнозов', percent(stats.accuracy_percent)],
+    ['Точность прогнозов', formatPercent(stats.accuracy_percent)],
     ['Попаданий в топ-3', stats.top3_hits],
-    ['Доля попаданий в топ-3', percent(stats.top3_rate_percent)],
+    ['Доля попаданий в топ-3', formatPercent(stats.top3_rate_percent)],
   ];
   for (const [label, value] of items) {
     const item = document.createElement('div');
@@ -152,6 +185,8 @@ function renderFeed(last20) {
 
 function render(state) {
   renderTop3(state.top3);
+  renderColors(state.colors);
+  renderZeros(state);
   renderStats(state.stats);
   renderFeed(state.last20);
 }

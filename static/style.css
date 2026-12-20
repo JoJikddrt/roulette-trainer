@@ -161,6 +161,16 @@ main {
   padding: 8px;
 }
 
+.panel h3 {
+  margin: 14px 0 8px;
+  font-size: 15px;
+  color: #a7b0ba;
+}
+
+.panel h3:first-of-type {
+  margin-top: 0;
+}
+
 .next-prediction {
   margin: 12px 0 0;
   color: #f0c060;

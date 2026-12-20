@@ -182,13 +182,23 @@ function renderColors(colors) {
 }
 
 function renderGroups(groups) {
-  const container = document.getElementById('groups');
-  container.replaceChildren();
+  const containers = {
+    dozens: document.getElementById('dozens'),
+    rows: document.getElementById('rows'),
+    parity: document.getElementById('parity'),
+    halves: document.getElementById('halves'),
+  };
+  for (const container of Object.values(containers)) container.replaceChildren();
   if (!groups.length) {
-    container.textContent = 'Недостаточно данных.';
+    containers.dozens.textContent = 'Недостаточно данных.';
     return;
   }
   for (const group of groups) {
+    let container;
+    if (group.id.startsWith('dozen')) container = containers.dozens;
+    else if (group.id.startsWith('row')) container = containers.rows;
+    else if (group.id === 'even' || group.id === 'odd') container = containers.parity;
+    else container = containers.halves;
     const element = document.createElement('div');
     element.className = 'group-prob';
     const label = document.createElement('span');

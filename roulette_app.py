@@ -88,6 +88,50 @@ def common_series_at_least(first, second, min_length=MIN_COMMON_SERIES):
     return False
 
 
+def is_subsequence(short, long):
+    iterator = iter(long)
+    return all(any(number == item for item in iterator) for number in short)
+
+
+def find_common_block(first, second, min_length=MIN_COMMON_SERIES):
+    if len(first) < min_length or len(second) < min_length:
+        return None
+    if len(first) <= len(second):
+        short, long = first, second
+        short_is_first = True
+    else:
+        short, long = second, first
+        short_is_first = False
+    blocks = {}
+    for index in range(0, len(long) - min_length + 1):
+        blocks.setdefault(tuple(long[index:index + min_length]), index)
+    for index in range(0, len(short) - min_length + 1):
+        key = tuple(short[index:index + min_length])
+        if key in blocks:
+            other = blocks[key]
+            if short_is_first:
+                return index, other, min_length
+            return other, index, min_length
+    return None
+
+
+def merge_spin_lists(first, second):
+    if is_subsequence(first, second):
+        return list(second)
+    if is_subsequence(second, first):
+        return list(first)
+    found = find_common_block(first, second)
+    if found is None:
+        return list(first) + list(second)
+    first_index, second_index, length = found
+    block = first[first_index:first_index + length]
+    return (
+        merge_spin_lists(first[:first_index], second[:second_index])
+        + block
+        + merge_spin_lists(first[first_index + length:], second[second_index + length:])
+    )
+
+
 class RouletteDB:
     def __init__(self, db_path):
         self.db_path = Path(db_path)
@@ -249,16 +293,7 @@ class RouletteDB:
                 segments.append([])
         return segments
 
-    def load_history(self):
-        sessions = list(self.load_archived_sessions())
-        current = self.current_session()
-        if current is not None:
-            sessions.append(current)
-        sessions.sort(key=lambda session: (session['started_at'] or '', session['id']))
-        authoritative = self.select_authoritative_sessions(sessions)
-        return authoritative, current
-
-    def select_authoritative_sessions(self, sessions):
+    def build_effective_sessions(self, sessions):
         count = len(sessions)
         parent = list(range(count))
 
@@ -281,15 +316,55 @@ class RouletteDB:
         clusters = {}
         for index in range(count):
             clusters.setdefault(find(index), []).append(index)
-        authoritative = []
-        for indices in clusters.values():
-            current_indices = [index for index in indices if sessions[index]['is_current']]
-            if current_indices:
-                chosen = current_indices[0]
-            else:
-                chosen = max(indices, key=lambda index: len(spins[index]))
-            authoritative.append(sessions[chosen])
-        return authoritative
+        ordered_clusters = sorted(
+            clusters.values(),
+            key=lambda indices: min(sessions[index]['started_at'] or '' for index in indices),
+        )
+        effective = []
+        for indices in ordered_clusters:
+            cluster_sessions = [sessions[index] for index in indices]
+            if len(cluster_sessions) == 1:
+                effective.append(cluster_sessions[0])
+                continue
+            merged_spins = []
+            for session in cluster_sessions:
+                merged_spins = merge_spin_lists(merged_spins, self.session_spins(session))
+            created_at = min(
+                (session['started_at'] for session in cluster_sessions if session['started_at']),
+                default=now_iso(),
+            )
+            events = [
+                {
+                    'type': 'spin',
+                    'number': number,
+                    'prediction': None,
+                    'prediction_top3': [],
+                    'missed': None,
+                    'created_at': created_at,
+                }
+                for number in merged_spins
+            ]
+            effective.append(
+                {
+                    'id': 'merged:' + ','.join(session['id'] for session in cluster_sessions),
+                    'started_at': created_at,
+                    'events': events,
+                    'is_current': any(session['is_current'] for session in cluster_sessions),
+                }
+            )
+        return effective
+
+    def load_history(self):
+        sessions = list(self.load_archived_sessions())
+        current = self.current_session()
+        if current is not None:
+            sessions.append(current)
+        sessions.sort(key=lambda session: (session['started_at'] or '', session['id']))
+        effective = self.build_effective_sessions(sessions)
+        current_effective = next(
+            (session for session in effective if session['is_current']), None
+        )
+        return effective, current_effective
 
     def pattern_followers(self, current_segments, previous_segments):
         if len(current_segments[-1]) < 2:
@@ -342,7 +417,7 @@ class RouletteDB:
             'pattern': 'нет данных',
         }
 
-    def build_prediction(self, authoritative, current, flat_spins):
+    def build_prediction(self, sessions, current, flat_spins):
         if not flat_spins:
             return self.empty_prediction()
         counts = {number: 0 for number in NUMBERS}
@@ -354,7 +429,7 @@ class RouletteDB:
         previous_segments = []
         if current is not None:
             current_segments = self.session_segments(current)
-        for session in authoritative:
+        for session in sessions:
             if session is current:
                 continue
             previous_segments.extend(self.session_segments(session))
@@ -448,18 +523,18 @@ class RouletteDB:
             'top3_rate_percent': round(100 * top3_hits / predictions, 1) if predictions else None,
         }
 
-    def compute_stats(self, authoritative):
+    def compute_stats(self, sessions):
         events = []
-        for session in authoritative:
+        for session in sessions:
             events.extend(session['events'])
         return self.stats_from_events(events)
 
     def build_state(self):
-        authoritative, current = self.load_history()
+        sessions, current = self.load_history()
         flat_spins = []
-        for session in authoritative:
+        for session in sessions:
             flat_spins.extend(self.session_spins(session))
-        prediction = self.build_prediction(authoritative, current, flat_spins)
+        prediction = self.build_prediction(sessions, current, flat_spins)
         return {
             'last20': flat_spins[-FEED_SIZE:],
             'top3': prediction['top3'],
@@ -470,7 +545,7 @@ class RouletteDB:
             'number_probabilities': prediction['number_probabilities'],
             'absence': prediction['absence'],
             'pattern': prediction['pattern'],
-            'stats': self.compute_stats(authoritative),
+            'stats': self.compute_stats(sessions),
         }
 
     def add_spin(self, number):
@@ -523,34 +598,55 @@ class RouletteDB:
         state['undone'] = undone
         return state
 
-    def archive_current_session(self):
-        events = self.current_events()
-        if not events:
+    def consolidate_logs(self):
+        sessions = list(self.load_archived_sessions())
+        current = self.current_session()
+        if current is not None:
+            sessions.append(current)
+        if not sessions:
             return None
-        started_at = events[0]['created_at'] or now_iso()
+        sessions.sort(key=lambda session: (session['started_at'] or '', session['id']))
+        effective = self.build_effective_sessions(sessions)
+        unified_events = []
+        for index, session in enumerate(effective):
+            if index > 0:
+                unified_events.append(
+                    {
+                        'type': 'session',
+                        'number': None,
+                        'prediction': None,
+                        'prediction_top3': [],
+                        'missed': None,
+                        'created_at': session['started_at'] or now_iso(),
+                    }
+                )
+            unified_events.extend(session['events'])
+        if not unified_events:
+            return None
+        started_at = effective[0]['started_at'] or now_iso()
         saved_at = now_iso()
-        spin_count = sum(1 for event in events if event['type'] == 'spin')
+        spin_count = sum(1 for event in unified_events if event['type'] == 'spin')
         filename = f'{format_file_time(started_at)}_{format_file_time(saved_at)}_{spin_count}.json'
         path = self.logs_dir / filename
-        current = {
-            'id': 'current',
-            'started_at': started_at,
-            'events': events,
-            'is_current': True,
-        }
         payload = {
             'started_at': started_at,
             'saved_at': saved_at,
-            'stats': self.stats_from_events(events),
-            'events': events,
+            'stats': self.stats_from_events(unified_events),
+            'events': unified_events,
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        for old_path in self.logs_dir.glob('*.json'):
+            if old_path != path:
+                old_path.unlink()
         self.clear_current()
         self._logs_signature = None
         return path
 
+    def archive_current_session(self):
+        return self.consolidate_logs()
+
     def export(self, data_dir=None):
-        return self.archive_current_session()
+        return self.consolidate_logs()
 
     def events(self):
         return self.current_events()
@@ -580,7 +676,7 @@ class RouletteHandler(BaseHTTPRequestHandler):
             elif path == '/api/undo':
                 self.send_json(self.db.undo_last())
             elif path == '/api/export':
-                export_path = self.db.archive_current_session()
+                export_path = self.db.consolidate_logs()
                 self.send_json(
                     {
                         'exported': export_path.name if export_path else None,
@@ -628,7 +724,7 @@ def main():
     data_dir = Path(os.environ.get('ROULETTE_DATA_DIR', BASE_DIR / 'data'))
     data_dir.mkdir(parents=True, exist_ok=True)
     db = RouletteDB(data_dir / 'roulette.db')
-    db.archive_current_session()
+    db.add_session_marker()
     RouletteHandler.db = db
     url = f'http://127.0.0.1:{port}'
     server = HTTPServer(('127.0.0.1', port), RouletteHandler)
@@ -643,9 +739,9 @@ def main():
         pass
     finally:
         server.server_close()
-        export_path = db.archive_current_session()
+        export_path = db.consolidate_logs()
         if export_path:
-            print(f'Сессия сохранена в {export_path}')
+            print(f'Единый лог сессии сохранён в {export_path}')
         else:
             print('Сессия завершена. Новых данных для экспорта нет.')
         db.close()

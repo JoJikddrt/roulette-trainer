@@ -249,6 +249,27 @@ class RouletteDBTest(unittest.TestCase):
         state = self.db.build_state()
         self.assertEqual(state['stats']['total_spins'], 2)
 
+    def test_consolidates_all_logs_into_single_file(self):
+        self.write_log('a.json', ['1', '2', '3'])
+        self.write_log('b.json', ['4', '5', '6'])
+        path = self.db.consolidate_logs()
+        files = list(self.db.logs_dir.glob('*.json'))
+        self.assertEqual(files, [path])
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        spin_numbers = [event['number'] for event in payload['events'] if event['type'] == 'spin']
+        self.assertEqual(spin_numbers, ['1', '2', '3', '4', '5', '6'])
+        self.assertTrue(any(event['type'] == 'session' for event in payload['events']))
+
+    def test_consolidation_merges_matching_series_without_double_count(self):
+        spins = [str(number) for number in range(1, 13)]
+        self.write_log('a.json', spins)
+        self.write_log('b.json', spins)
+        path = self.db.consolidate_logs()
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        spin_numbers = [event['number'] for event in payload['events'] if event['type'] == 'spin']
+        self.assertEqual(len(spin_numbers), 12)
+        self.assertEqual(len(list(self.db.logs_dir.glob('*.json'))), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -92,6 +92,8 @@ class RouletteDB:
                 'colors': [],
                 'zero_probability': None,
                 'double_zero_probability': None,
+                'number_probabilities': {number: None for number in NUMBERS},
+                'absence': {number: 0 for number in NUMBERS},
                 'pattern': label,
             }
         total = len(followers)
@@ -114,11 +116,22 @@ class RouletteDB:
             {'color': color, 'probability': round(100 * color_counts[color] / total, 1)}
             for color in ('red', 'black', 'green')
         ]
+        number_probabilities = {
+            number: round(100 * counts.get(number, 0) / total, 1) for number in NUMBERS
+        }
+        absence = {}
+        for number in NUMBERS:
+            last_index = max(
+                (index for index, value in enumerate(seq) if value == number), default=None
+            )
+            absence[number] = len(seq) - 1 - last_index if last_index is not None else len(seq)
         return {
             'top3': top3,
             'colors': colors,
             'zero_probability': round(100 * counts.get('0', 0) / total, 1),
             'double_zero_probability': round(100 * counts.get('00', 0) / total, 1),
+            'number_probabilities': number_probabilities,
+            'absence': absence,
             'pattern': label,
         }
 
@@ -190,6 +203,8 @@ class RouletteDB:
             'colors': prediction['colors'],
             'zero_probability': prediction['zero_probability'],
             'double_zero_probability': prediction['double_zero_probability'],
+            'number_probabilities': prediction['number_probabilities'],
+            'absence': prediction['absence'],
             'pattern': prediction['pattern'],
             'stats': self.stats(),
         }

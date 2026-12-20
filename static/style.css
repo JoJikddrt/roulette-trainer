@@ -159,10 +159,40 @@ main {
   font-weight: bold;
   cursor: pointer;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
 }
 
 .cell:hover {
-  outline: 2px solid #f0c060;
+  filter: brightness(1.2);
+}
+
+.cell-prob {
+  font-size: 10px;
+  font-weight: normal;
+  opacity: 0.85;
+  margin-top: 2px;
+}
+
+.cell.gold {
+  box-shadow: 0 0 12px 3px #f0c060;
+  border-color: #f0c060;
+}
+
+.cell.silver {
+  box-shadow: 0 0 10px 2px #c0c0c0;
+  border-color: #c0c0c0;
+}
+
+.cell.bright {
+  filter: brightness(1.4);
+}
+
+.cell.blue-outline {
+  outline: 2px solid #2196f3;
+  outline-offset: 2px;
 }
 
 .red {

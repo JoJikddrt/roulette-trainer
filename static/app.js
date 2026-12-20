@@ -5,6 +5,7 @@ const ROWS = [
 ];
 const RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
 const COLOR_TITLES = { red: 'Красное', black: 'Чёрное', green: 'Зелёное (0/00)' };
+const cells = {};
 
 function colorClass(number) {
   const value = String(number);
@@ -18,6 +19,7 @@ function makeCell(number) {
   button.className = `cell ${colorClass(number)}`;
   button.textContent = number;
   button.addEventListener('click', () => sendSpin(number));
+  cells[String(number)] = button;
   return button;
 }
 
@@ -29,6 +31,30 @@ function buildTable() {
   table.append(zeros);
   for (const row of ROWS) {
     for (const number of row) table.append(makeCell(number));
+  }
+}
+
+function updateCells(state) {
+  for (const [number, button] of Object.entries(cells)) {
+    let probabilityElement = button.querySelector('.cell-prob');
+    if (!probabilityElement) {
+      probabilityElement = document.createElement('span');
+      probabilityElement.className = 'cell-prob';
+      button.append(probabilityElement);
+    }
+    const probability = state.number_probabilities
+      ? state.number_probabilities[number]
+      : null;
+    probabilityElement.textContent =
+      probability === null || probability === undefined ? '' : `${probability}%`;
+    button.classList.remove('gold', 'silver', 'bright', 'blue-outline');
+    if (probability !== null && probability !== undefined) {
+      if (probability > 80) button.classList.add('gold');
+      else if (probability >= 50) button.classList.add('silver');
+      else if (probability >= 20) button.classList.add('bright');
+    }
+    const absence = state.absence ? state.absence[number] : 0;
+    if (absence > 100) button.classList.add('blue-outline');
   }
 }
 
@@ -189,6 +215,7 @@ function render(state) {
   renderZeros(state);
   renderStats(state.stats);
   renderFeed(state.last20);
+  updateCells(state);
 }
 
 async function loadState() {

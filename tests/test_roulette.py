@@ -132,6 +132,24 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(state['double_zero_probability'], 0.0)
         self.assertIn('числам', state['pattern'])
 
+    def test_number_probabilities_and_absence(self):
+        for number in ['1', '2', '0']:
+            state = self.db.add_spin(number)
+        self.assertEqual(state['number_probabilities']['1'], 33.3)
+        self.assertEqual(state['number_probabilities']['0'], 33.3)
+        self.assertEqual(state['number_probabilities']['36'], 0.0)
+        self.assertEqual(state['absence']['0'], 0)
+        self.assertEqual(state['absence']['2'], 1)
+        self.assertEqual(state['absence']['1'], 2)
+        self.assertEqual(state['absence']['3'], 3)
+
+    def test_absence_over_100_spins(self):
+        for _ in range(101):
+            state = self.db.add_spin('5')
+        self.assertEqual(state['absence']['5'], 0)
+        self.assertEqual(state['absence']['6'], 101)
+        self.assertGreater(state['absence']['6'], 100)
+
 
 if __name__ == '__main__':
     unittest.main()

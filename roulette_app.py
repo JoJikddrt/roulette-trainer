@@ -1,0 +1,243 @@
+import json
+import os
+import sqlite3
+import sys
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+NUMBERS = ['0', '00'] + [str(n) for n in range(1, 37)]
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / 'static'
+FEED_SIZE = 20
+
+CONTENT_TYPES = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+}
+
+
+def now_iso():
+    return datetime.now().isoformat(timespec='seconds')
+
+
+class RouletteDB:
+    def __init__(self, db_path):
+        self.conn = sqlite3.connect(str(db_path))
+        self.conn.execute(
+            'CREATE TABLE IF NOT EXISTS events ('
+            'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+            'type TEXT NOT NULL, '
+            'number TEXT, '
+            'prediction TEXT, '
+            'prediction_top3 TEXT, '
+            'created_at TEXT NOT NULL)'
+        )
+        self.conn.commit()
+
+    def close(self):
+        self.conn.close()
+
+    def counts(self):
+        rows = self.conn.execute(
+            "SELECT number, COUNT(*) FROM events WHERE type = 'spin' GROUP BY number"
+        ).fetchall()
+        return {number: count for number, count in rows}
+
+    def top(self, counts, total, limit=3):
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0])))
+        return [
+            {
+                'number': number,
+                'count': count,
+                'probability': round(100 * count / total, 1),
+            }
+            for number, count in ordered[:limit]
+        ]
+
+    def add_spin(self, number):
+        number = str(number)
+        if number not in NUMBERS:
+            raise ValueError(f'Недопустимое число: {number}')
+        counts = self.counts()
+        total = sum(counts.values())
+        top = self.top(counts, total) if total else []
+        prediction = top[0]['number'] if top else None
+        prediction_top3 = [item['number'] for item in top]
+        self.conn.execute(
+            "INSERT INTO events (type, number, prediction, prediction_top3, created_at)"
+            " VALUES ('spin', ?, ?, ?, ?)",
+            (number, prediction, json.dumps(prediction_top3), now_iso()),
+        )
+        self.conn.commit()
+        return self.state()
+
+    def add_skip(self):
+        self.conn.execute(
+            "INSERT INTO events (type, created_at) VALUES ('skip', ?)", (now_iso(),)
+        )
+        self.conn.commit()
+        return self.state()
+
+    def last_feed(self):
+        rows = self.conn.execute(
+            "SELECT number FROM events WHERE type = 'spin' ORDER BY id DESC LIMIT ?",
+            (FEED_SIZE,),
+        ).fetchall()
+        return [row[0] for row in reversed(rows)]
+
+    def stats(self):
+        total_spins = 0
+        total_skips = 0
+        predictions = 0
+        correct = 0
+        top3_hits = 0
+        rows = self.conn.execute(
+            'SELECT type, number, prediction, prediction_top3 FROM events'
+        ).fetchall()
+        for event_type, number, prediction, prediction_top3 in rows:
+            if event_type == 'skip':
+                total_skips += 1
+                continue
+            total_spins += 1
+            if prediction is None:
+                continue
+            predictions += 1
+            if number == prediction:
+                correct += 1
+            if number in json.loads(prediction_top3):
+                top3_hits += 1
+        return {
+            'total_spins': total_spins,
+            'total_skips': total_skips,
+            'predictions': predictions,
+            'correct_predictions': correct,
+            'accuracy_percent': round(100 * correct / predictions, 1) if predictions else None,
+            'top3_hits': top3_hits,
+            'top3_rate_percent': round(100 * top3_hits / predictions, 1) if predictions else None,
+        }
+
+    def state(self):
+        counts = self.counts()
+        total = sum(counts.values())
+        return {
+            'last20': self.last_feed(),
+            'top3': self.top(counts, total) if total else [],
+            'stats': self.stats(),
+        }
+
+    def events(self):
+        rows = self.conn.execute(
+            'SELECT id, type, number, prediction, prediction_top3, created_at'
+            ' FROM events ORDER BY id'
+        ).fetchall()
+        return [
+            {
+                'id': row[0],
+                'type': row[1],
+                'number': row[2],
+                'prediction': row[3],
+                'prediction_top3': json.loads(row[4]) if row[4] else [],
+                'created_at': row[5],
+            }
+            for row in rows
+        ]
+
+    def export(self, data_dir):
+        data_dir = Path(data_dir)
+        data_dir.mkdir(parents=True, exist_ok=True)
+        payload = {
+            'exported_at': now_iso(),
+            'stats': self.stats(),
+            'events': self.events(),
+        }
+        name = f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+        path = data_dir / name
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        return path
+
+
+class RouletteHandler(BaseHTTPRequestHandler):
+    db = None
+    data_dir = None
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == '/api/state':
+            self.send_json(self.db.state())
+        elif path in ('/', '/index.html'):
+            self.send_file(STATIC_DIR / 'index.html')
+        elif path.startswith('/static/'):
+            self.send_file(STATIC_DIR / path[len('/static/'):])
+        else:
+            self.send_json({'error': 'Not found'}, 404)
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        try:
+            if path == '/api/spin':
+                self.send_json(self.db.add_spin(self.read_body().get('number')))
+            elif path == '/api/skip':
+                self.send_json(self.db.add_skip())
+            elif path == '/api/export':
+                export_path = self.db.export(self.data_dir)
+                self.send_json({'exported': export_path.name, 'path': str(export_path)})
+            else:
+                self.send_json({'error': 'Not found'}, 404)
+        except ValueError as error:
+            self.send_json({'error': str(error)}, 400)
+
+    def read_body(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        if not length:
+            return {}
+        return json.loads(self.rfile.read(length))
+
+    def send_json(self, payload, status=200):
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path):
+        path = Path(path).resolve()
+        if STATIC_DIR.resolve() not in path.parents or not path.is_file():
+            self.send_json({'error': 'Not found'}, 404)
+            return
+        body = path.read_bytes()
+        self.send_response(200)
+        self.send_header('Content-Type', CONTENT_TYPES.get(path.suffix, 'application/octet-stream'))
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    data_dir = Path(os.environ.get('ROULETTE_DATA_DIR', BASE_DIR / 'data'))
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db = RouletteDB(data_dir / 'roulette.db')
+    RouletteHandler.db = db
+    RouletteHandler.data_dir = data_dir
+    server = HTTPServer(('127.0.0.1', port), RouletteHandler)
+    print(f'Откройте http://127.0.0.1:{port} в браузере. Для остановки нажмите Ctrl+C.')
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        export_path = db.export(data_dir)
+        print(f'Сессия завершена. Данные экспортированы в {export_path}')
+        db.close()
+
+
+if __name__ == '__main__':
+    main()

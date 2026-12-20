@@ -1,0 +1,168 @@
+const ROWS = [
+  [3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36],
+  [2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35],
+  [1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34],
+];
+const RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+
+function colorClass(number) {
+  const value = String(number);
+  if (value === '0' || value === '00') return 'green';
+  return RED.has(Number(value)) ? 'red' : 'black';
+}
+
+function makeCell(number) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `cell ${colorClass(number)}`;
+  button.textContent = number;
+  button.addEventListener('click', () => sendSpin(number));
+  return button;
+}
+
+function buildTable() {
+  const table = document.getElementById('table');
+  const zeros = document.createElement('div');
+  zeros.className = 'zeros';
+  zeros.append(makeCell('00'), makeCell('0'));
+  table.append(zeros);
+  for (const row of ROWS) {
+    for (const number of row) table.append(makeCell(number));
+  }
+}
+
+function setStatus(text) {
+  document.getElementById('status').textContent = text;
+}
+
+async function post(url, body) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Ошибка запроса');
+  return data;
+}
+
+async function sendSpin(number) {
+  try {
+    const state = await post('/api/spin', { number });
+    render(state);
+    setStatus(`Записано число ${number}`);
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
+async function sendSkip() {
+  try {
+    const state = await post('/api/skip');
+    render(state);
+    setStatus('Пропуск записан');
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
+async function exportSession() {
+  try {
+    const data = await post('/api/export');
+    setStatus(`Файл сохранён: ${data.path}`);
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
+function numberChip(number, extraClass) {
+  const chip = document.createElement('span');
+  chip.className = `chip ${colorClass(number)} ${extraClass || ''}`;
+  chip.textContent = number;
+  return chip;
+}
+
+function renderTop3(top3) {
+  const container = document.getElementById('top3');
+  container.replaceChildren();
+  if (!top3.length) {
+    container.textContent = 'Недостаточно данных: отметьте первые спины.';
+    document.getElementById('next-prediction').textContent = '';
+    return;
+  }
+  top3.forEach((item, index) => {
+    const card = document.createElement('div');
+    card.className = 'top-card';
+    const place = document.createElement('span');
+    place.className = 'top-place';
+    place.textContent = `${index + 1}`;
+    const probability = document.createElement('span');
+    probability.className = 'top-probability';
+    probability.textContent = `${item.probability}%`;
+    const count = document.createElement('span');
+    count.className = 'top-count';
+    count.textContent = `выпало ${item.count} раз`;
+    card.append(place, numberChip(item.number), probability, count);
+    container.append(card);
+  });
+  const first = top3[0];
+  document.getElementById('next-prediction').textContent =
+    `Следующий прогноз программы: число ${first.number} (вероятность ${first.probability}%).`;
+}
+
+function renderStats(stats) {
+  const container = document.getElementById('stats');
+  container.replaceChildren();
+  const percent = (value) => (value === null ? '—' : `${value}%`);
+  const items = [
+    ['Выпало спинов', stats.total_spins],
+    ['Пропусков', stats.total_skips],
+    ['Прогнозов сделано', stats.predictions],
+    ['Точных прогнозов', stats.correct_predictions],
+    ['Точность прогнозов', percent(stats.accuracy_percent)],
+    ['Попаданий в топ-3', stats.top3_hits],
+    ['Доля попаданий в топ-3', percent(stats.top3_rate_percent)],
+  ];
+  for (const [label, value] of items) {
+    const item = document.createElement('div');
+    item.className = 'stat-item';
+    const labelElement = document.createElement('span');
+    labelElement.className = 'stat-label';
+    labelElement.textContent = label;
+    const valueElement = document.createElement('span');
+    valueElement.className = 'stat-value';
+    valueElement.textContent = value;
+    item.append(labelElement, valueElement);
+    container.append(item);
+  }
+}
+
+function renderFeed(last20) {
+  const container = document.getElementById('feed');
+  container.replaceChildren();
+  if (!last20.length) {
+    container.textContent = 'Пока пусто.';
+    return;
+  }
+  for (const number of last20) container.append(numberChip(number));
+}
+
+function render(state) {
+  renderTop3(state.top3);
+  renderStats(state.stats);
+  renderFeed(state.last20);
+}
+
+async function loadState() {
+  try {
+    const response = await fetch('/api/state');
+    render(await response.json());
+  } catch (error) {
+    setStatus(`Не удалось загрузить состояние: ${error.message}`);
+  }
+}
+
+buildTable();
+document.getElementById('skip-btn').addEventListener('click', sendSkip);
+document.getElementById('export-btn').addEventListener('click', exportSession);
+loadState();

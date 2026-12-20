@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Рулетка — тренажёр теории вероятностей</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Рулетка — тренажёр теории вероятностей</h1>
+    <p class="subtitle">
+      Нажимайте на ячейку, когда выпало число. Рулетка не имеет памяти, поэтому история
+      не меняет настоящие шансы — программа нужна только для изучения статистики.
+    </p>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h2>Топ-3 самых вероятных чисел</h2>
+      <div id="top3" class="top3"></div>
+      <p id="next-prediction" class="next-prediction"></p>
+      <p class="disclaimer">
+        Проценты — доля исхода в вашей истории с сглаживанием и бонусом за повторяющиеся
+        последовательности. Это не реальные шансы: каждое вращение рулетки независимо
+        от прошлых.
+      </p>
+    </section>
+
+    <section class="panel">
+      <h2>Вероятности</h2>
+      <h3>Цвета</h3>
+      <div id="colors" class="colors"></div>
+      <h3>Нули</h3>
+      <div class="zero-prob-row">
+        <span id="zero-prob" class="zero-prob"></span>
+        <span id="double-zero-prob" class="zero-prob"></span>
+      </div>
+      <h3>Трети</h3>
+      <div id="dozens" class="groups"></div>
+      <h3>Ряды</h3>
+      <div id="rows" class="groups"></div>
+      <h3>Чёт / нечёт</h3>
+      <div id="parity" class="groups"></div>
+      <h3>1–18 / 19–36</h3>
+      <div id="halves" class="groups"></div>
+      <p id="pattern-label" class="next-prediction"></p>
+      <p class="disclaimer">Нули 0 и 00 не входят в группы третей, рядов, чётности и половин.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Игровой стол</h2>
+      <div id="table" class="table"></div>
+      <div class="controls">
+        <button id="undo-btn" type="button" class="control-button">Отменить последний выбор</button>
+        <label class="skip-missed">
+          Пропущено спинов (если известно):
+          <input id="skip-missed" type="number" min="0" step="1" placeholder="неизвестно">
+        </label>
+        <button id="skip-btn" type="button" class="control-button">Пропуск</button>
+        <button id="export-btn" type="button" class="control-button">Завершить сессию и сохранить файл</button>
+      </div>
+      <p id="status" class="status"></p>
+    </section>
+
+    <section class="panel">
+      <h2>Точность прогнозов</h2>
+      <div id="stats" class="stats"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Последние 20 выпавших</h2>
+      <div id="feed" class="feed"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

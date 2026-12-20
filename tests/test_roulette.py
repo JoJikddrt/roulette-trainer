@@ -25,6 +25,25 @@ class RouletteDBTest(unittest.TestCase):
             state = self.db.add_spin(number)
         return state
 
+    def write_log(self, name, spins, started_at='2026-01-01T00:00:00'):
+        events = [
+            {
+                'type': 'spin',
+                'number': number,
+                'prediction': None,
+                'prediction_top3': [],
+                'missed': None,
+                'created_at': started_at,
+            }
+            for number in spins
+        ]
+        path = self.db.logs_dir / name
+        path.write_text(
+            json.dumps({'started_at': started_at, 'saved_at': started_at, 'events': events}),
+            encoding='utf-8',
+        )
+        return path
+
     def test_first_spin_has_no_prediction(self):
         state = self.db.add_spin('5')
         self.assertEqual(state['last20'], ['5'])
@@ -206,6 +225,29 @@ class RouletteDBTest(unittest.TestCase):
             self.db.add_skip(-1)
         with self.assertRaises(ValueError):
             self.db.add_skip('abc')
+
+    def test_reads_logs_folder_and_combines_sessions(self):
+        self.add_spins(['5', '9'])
+        self.db.archive_current_session()
+        self.write_log('friend.json', ['1', '2', '3'])
+        state = self.db.build_state()
+        self.assertEqual(state['stats']['total_spins'], 5)
+
+    def test_matching_series_not_double_counted(self):
+        spins = [str(number) for number in range(1, 13)]
+        self.add_spins(spins)
+        self.write_log('friend.json', spins)
+        state = self.db.build_state()
+        self.assertEqual(state['stats']['total_spins'], 12)
+
+    def test_archive_creates_session_file_and_clears_current(self):
+        self.add_spins(['5', '5'])
+        path = self.db.archive_current_session()
+        self.assertEqual(path.parent, self.db.logs_dir)
+        self.assertTrue(path.name.endswith('_2.json'))
+        self.assertEqual(self.db.current_events(), [])
+        state = self.db.build_state()
+        self.assertEqual(state['stats']['total_spins'], 2)
 
 
 if __name__ == '__main__':

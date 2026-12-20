@@ -113,7 +113,8 @@ async function undoLast() {
 async function exportSession() {
   try {
     const data = await post('/api/export');
-    setStatus(`Файл сохранён: ${data.path}`);
+    if (data.state) render(data.state);
+    setStatus(data.path ? `Файл сохранён: ${data.path}` : 'Нет данных для экспорта');
   } catch (error) {
     setStatus(error.message);
   }

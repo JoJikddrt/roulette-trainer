@@ -14,6 +14,7 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
 FEED_SIZE = 20
 PATTERN_BONUS_PER_LENGTH = 5
+MIN_COMMON_SERIES = 10
 GROUPS = [
     ('dozen_1', '1-я треть (1–12)', set(range(1, 13))),
     ('dozen_2', '2-я треть (13–24)', set(range(13, 25))),
@@ -38,6 +39,28 @@ def now_iso():
     return datetime.now().isoformat(timespec='seconds')
 
 
+def format_file_time(value):
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        moment = datetime.now()
+    return moment.strftime('%Y%m%d_%H%M%S')
+
+
+def parse_top3(value):
+    if not value:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
 def color_of(number):
     if number in ('0', '00'):
         return 'green'
@@ -50,9 +73,30 @@ def parity_of(number):
     return 'odd' if int(number) % 2 else 'even'
 
 
+def common_series_at_least(first, second, min_length=MIN_COMMON_SERIES):
+    if len(first) < min_length or len(second) < min_length:
+        return False
+    if len(first) <= len(second):
+        short, long = first, second
+    else:
+        short, long = second, first
+    long_string = ',' + ','.join(long) + ','
+    for start in range(0, len(short) - min_length + 1):
+        block = ','.join(short[start:start + min_length])
+        if ',' + block + ',' in long_string:
+            return True
+    return False
+
+
 class RouletteDB:
     def __init__(self, db_path):
-        self.conn = sqlite3.connect(str(db_path))
+        self.db_path = Path(db_path)
+        self.data_dir = self.db_path.parent
+        self.logs_dir = self.data_dir / 'logs'
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self._logs_cache = None
+        self._logs_signature = None
+        self.conn = sqlite3.connect(str(self.db_path))
         self.conn.execute(
             'CREATE TABLE IF NOT EXISTS events ('
             'id INTEGER PRIMARY KEY AUTOINCREMENT, '
@@ -71,42 +115,211 @@ class RouletteDB:
     def close(self):
         self.conn.close()
 
-    def event_rows(self):
-        return self.conn.execute('SELECT type, number FROM events ORDER BY id').fetchall()
+    def current_events(self):
+        rows = self.conn.execute(
+            'SELECT type, number, prediction, prediction_top3, missed, created_at'
+            ' FROM events ORDER BY id'
+        ).fetchall()
+        return [
+            {
+                'type': row[0],
+                'number': row[1],
+                'prediction': row[2],
+                'prediction_top3': parse_top3(row[3]),
+                'missed': row[4],
+                'created_at': row[5],
+            }
+            for row in rows
+        ]
 
-    def segments(self):
-        segments = [[]]
-        for event_type, number in self.event_rows():
+    def clear_current(self):
+        self.conn.execute('DELETE FROM events')
+        self.conn.commit()
+
+    @staticmethod
+    def normalize_events(raw_events, default_time):
+        events = []
+        for raw in raw_events:
+            if not isinstance(raw, dict):
+                continue
+            event_type = raw.get('type', 'spin')
+            created_at = raw.get('created_at') or default_time
             if event_type == 'spin':
-                segments[-1].append(number)
+                number = str(raw.get('number'))
+                if number not in NUMBERS:
+                    continue
+                events.append(
+                    {
+                        'type': 'spin',
+                        'number': number,
+                        'prediction': raw.get('prediction'),
+                        'prediction_top3': parse_top3(raw.get('prediction_top3')),
+                        'missed': None,
+                        'created_at': created_at,
+                    }
+                )
+            elif event_type == 'skip':
+                missed = raw.get('missed')
+                if missed is not None:
+                    try:
+                        missed = int(missed)
+                    except (TypeError, ValueError):
+                        missed = None
+                events.append(
+                    {
+                        'type': 'skip',
+                        'number': None,
+                        'prediction': None,
+                        'prediction_top3': [],
+                        'missed': missed,
+                        'created_at': created_at,
+                    }
+                )
+            elif event_type == 'session':
+                events.append(
+                    {
+                        'type': 'session',
+                        'number': None,
+                        'prediction': None,
+                        'prediction_top3': [],
+                        'missed': None,
+                        'created_at': created_at,
+                    }
+                )
+        return events
+
+    def load_archived_sessions(self):
+        files = sorted(self.logs_dir.glob('*.json'))
+        signature = tuple(
+            (path.name, path.stat().st_mtime_ns, path.stat().st_size) for path in files
+        )
+        if signature == self._logs_signature:
+            return self._logs_cache
+        sessions = []
+        for path in files:
+            try:
+                data = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            raw_events = data.get('events') if isinstance(data, dict) else None
+            if not isinstance(raw_events, list):
+                continue
+            default_time = (
+                data.get('started_at')
+                or data.get('exported_at')
+                or datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec='seconds')
+            )
+            events = self.normalize_events(raw_events, default_time)
+            if not events:
+                continue
+            sessions.append(
+                {
+                    'id': path.name,
+                    'started_at': default_time,
+                    'events': events,
+                    'is_current': False,
+                }
+            )
+        self._logs_cache = sessions
+        self._logs_signature = signature
+        return sessions
+
+    def current_session(self):
+        events = self.current_events()
+        if not events:
+            return None
+        return {
+            'id': 'current',
+            'started_at': events[0]['created_at'] or now_iso(),
+            'events': events,
+            'is_current': True,
+        }
+
+    @staticmethod
+    def session_spins(session):
+        return [event['number'] for event in session['events'] if event['type'] == 'spin']
+
+    @staticmethod
+    def session_segments(session):
+        segments = [[]]
+        for event in session['events']:
+            if event['type'] == 'spin':
+                segments[-1].append(event['number'])
             else:
                 segments.append([])
         return segments
 
-    def pattern_followers(self, segments):
-        if len(segments[-1]) < 2:
+    def load_history(self):
+        sessions = list(self.load_archived_sessions())
+        current = self.current_session()
+        if current is not None:
+            sessions.append(current)
+        sessions.sort(key=lambda session: (session['started_at'] or '', session['id']))
+        authoritative = self.select_authoritative_sessions(sessions)
+        return authoritative, current
+
+    def select_authoritative_sessions(self, sessions):
+        count = len(sessions)
+        parent = list(range(count))
+
+        def find(index):
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+
+        def union(first, second):
+            first_root, second_root = find(first), find(second)
+            if first_root != second_root:
+                parent[second_root] = first_root
+
+        spins = [self.session_spins(session) for session in sessions]
+        for first in range(count):
+            for second in range(first + 1, count):
+                if common_series_at_least(spins[first], spins[second]):
+                    union(first, second)
+        clusters = {}
+        for index in range(count):
+            clusters.setdefault(find(index), []).append(index)
+        authoritative = []
+        for indices in clusters.values():
+            current_indices = [index for index in indices if sessions[index]['is_current']]
+            if current_indices:
+                chosen = current_indices[0]
+            else:
+                chosen = max(indices, key=lambda index: len(spins[index]))
+            authoritative.append(sessions[chosen])
+        return authoritative
+
+    def pattern_followers(self, current_segments, previous_segments):
+        if len(current_segments[-1]) < 2:
             return None
-        numbers_segments = segments
-        color_segments = [[color_of(number) for number in segment] for segment in segments]
-        parity_segments = [[parity_of(number) for number in segment] for segment in segments]
+        search_segments = current_segments[:-1] + previous_segments
+        numbers_segments = [current_segments[-1]] + search_segments
+        color_segments = [
+            [color_of(number) for number in segment] for segment in numbers_segments
+        ]
+        parity_segments = [
+            [parity_of(number) for number in segment] for segment in numbers_segments
+        ]
         views = [
             ('числам', numbers_segments),
             ('цветам', color_segments),
             ('чётности', parity_segments),
         ]
+        current_number_count = len(current_segments[-1])
         for view_name, view_segments in views:
-            current_view = view_segments[-1]
-            current_numbers = numbers_segments[-1]
-            current_length = len(current_view)
-            max_length = min(4, current_length - 1)
+            current_view = view_segments[0]
+            current_numbers = numbers_segments[0]
+            max_length = min(4, current_number_count - 1)
             for length in range(max_length, 0, -1):
                 suffix = current_view[-length:]
                 followers = []
-                for start in range(0, current_length - length):
+                for start in range(0, current_number_count - length):
                     if current_view[start:start + length] == suffix:
                         followers.append(current_numbers[start + length])
                 for previous_view, previous_numbers in zip(
-                    view_segments[:-1], numbers_segments[:-1]
+                    view_segments[1:], numbers_segments[1:]
                 ):
                     for start in range(0, len(previous_view) - length):
                         if previous_view[start:start + length] == suffix:
@@ -116,25 +329,36 @@ class RouletteDB:
                     return followers, label, length
         return None
 
-    def prediction(self):
-        seq = [number for event_type, number in self.event_rows() if event_type == 'spin']
-        if not seq:
-            return {
-                'top3': [],
-                'colors': [],
-                'groups': [],
-                'zero_probability': None,
-                'double_zero_probability': None,
-                'number_probabilities': {number: None for number in NUMBERS},
-                'absence': {number: 0 for number in NUMBERS},
-                'pattern': 'нет данных',
-            }
+    @staticmethod
+    def empty_prediction():
+        return {
+            'top3': [],
+            'colors': [],
+            'groups': [],
+            'zero_probability': None,
+            'double_zero_probability': None,
+            'number_probabilities': {number: None for number in NUMBERS},
+            'absence': {number: 0 for number in NUMBERS},
+            'pattern': 'нет данных',
+        }
+
+    def build_prediction(self, authoritative, current, flat_spins):
+        if not flat_spins:
+            return self.empty_prediction()
         counts = {number: 0 for number in NUMBERS}
-        for number in seq:
+        for number in flat_spins:
             counts[number] += 1
         scores = {number: counts[number] + 1 for number in NUMBERS}
         label = 'вся история'
-        found = self.pattern_followers(self.segments())
+        current_segments = [[]]
+        previous_segments = []
+        if current is not None:
+            current_segments = self.session_segments(current)
+        for session in authoritative:
+            if session is current:
+                continue
+            previous_segments.extend(self.session_segments(session))
+        found = self.pattern_followers(current_segments, previous_segments)
         if found is not None:
             followers, label, length = found
             bonus = length * PATTERN_BONUS_PER_LENGTH
@@ -174,9 +398,12 @@ class RouletteDB:
         absence = {}
         for number in NUMBERS:
             last_index = max(
-                (index for index, value in enumerate(seq) if value == number), default=None
+                (index for index, value in enumerate(flat_spins) if value == number),
+                default=None,
             )
-            absence[number] = len(seq) - 1 - last_index if last_index is not None else len(seq)
+            absence[number] = (
+                len(flat_spins) - 1 - last_index if last_index is not None else len(flat_spins)
+            )
         return {
             'top3': top3,
             'colors': colors,
@@ -188,11 +415,70 @@ class RouletteDB:
             'pattern': label,
         }
 
+    @staticmethod
+    def stats_from_events(events):
+        total_spins = 0
+        total_skips = 0
+        predictions = 0
+        correct = 0
+        top3_hits = 0
+        for event in events:
+            event_type = event['type']
+            if event_type == 'skip':
+                total_skips += 1
+                continue
+            if event_type == 'session':
+                continue
+            total_spins += 1
+            prediction = event.get('prediction')
+            if prediction is None:
+                continue
+            predictions += 1
+            if event['number'] == prediction:
+                correct += 1
+            if event['number'] in parse_top3(event.get('prediction_top3')):
+                top3_hits += 1
+        return {
+            'total_spins': total_spins,
+            'total_skips': total_skips,
+            'predictions': predictions,
+            'correct_predictions': correct,
+            'accuracy_percent': round(100 * correct / predictions, 1) if predictions else None,
+            'top3_hits': top3_hits,
+            'top3_rate_percent': round(100 * top3_hits / predictions, 1) if predictions else None,
+        }
+
+    def compute_stats(self, authoritative):
+        events = []
+        for session in authoritative:
+            events.extend(session['events'])
+        return self.stats_from_events(events)
+
+    def build_state(self):
+        authoritative, current = self.load_history()
+        flat_spins = []
+        for session in authoritative:
+            flat_spins.extend(self.session_spins(session))
+        prediction = self.build_prediction(authoritative, current, flat_spins)
+        return {
+            'last20': flat_spins[-FEED_SIZE:],
+            'top3': prediction['top3'],
+            'colors': prediction['colors'],
+            'groups': prediction['groups'],
+            'zero_probability': prediction['zero_probability'],
+            'double_zero_probability': prediction['double_zero_probability'],
+            'number_probabilities': prediction['number_probabilities'],
+            'absence': prediction['absence'],
+            'pattern': prediction['pattern'],
+            'stats': self.compute_stats(authoritative),
+        }
+
     def add_spin(self, number):
         number = str(number)
         if number not in NUMBERS:
             raise ValueError(f'Недопустимое число: {number}')
-        top3 = self.prediction()['top3']
+        before = self.build_state()
+        top3 = before['top3']
         prediction = top3[0]['number'] if top3 else None
         prediction_top3 = [item['number'] for item in top3]
         self.conn.execute(
@@ -201,7 +487,7 @@ class RouletteDB:
             (number, prediction, json.dumps(prediction_top3), now_iso()),
         )
         self.conn.commit()
-        return self.state()
+        return self.build_state()
 
     def add_skip(self, missed=None):
         if missed is not None:
@@ -216,7 +502,7 @@ class RouletteDB:
             (missed, now_iso()),
         )
         self.conn.commit()
-        return self.state()
+        return self.build_state()
 
     def add_session_marker(self):
         row = self.conn.execute('SELECT type FROM events ORDER BY id DESC LIMIT 1').fetchone()
@@ -233,105 +519,50 @@ class RouletteDB:
         if undone:
             self.conn.execute('DELETE FROM events WHERE id = ?', (row[0],))
             self.conn.commit()
-        state = self.state()
+        state = self.build_state()
         state['undone'] = undone
         return state
 
-    def last_feed(self):
-        rows = self.conn.execute(
-            "SELECT number FROM events WHERE type = 'spin' ORDER BY id DESC LIMIT ?",
-            (FEED_SIZE,),
-        ).fetchall()
-        return [row[0] for row in reversed(rows)]
-
-    def stats(self):
-        total_spins = 0
-        total_skips = 0
-        predictions = 0
-        correct = 0
-        top3_hits = 0
-        rows = self.conn.execute(
-            'SELECT type, number, prediction, prediction_top3 FROM events'
-        ).fetchall()
-        for event_type, number, prediction, prediction_top3 in rows:
-            if event_type == 'skip':
-                total_skips += 1
-                continue
-            if event_type == 'session':
-                continue
-            total_spins += 1
-            if prediction is None:
-                continue
-            predictions += 1
-            if number == prediction:
-                correct += 1
-            if number in json.loads(prediction_top3):
-                top3_hits += 1
-        return {
-            'total_spins': total_spins,
-            'total_skips': total_skips,
-            'predictions': predictions,
-            'correct_predictions': correct,
-            'accuracy_percent': round(100 * correct / predictions, 1) if predictions else None,
-            'top3_hits': top3_hits,
-            'top3_rate_percent': round(100 * top3_hits / predictions, 1) if predictions else None,
+    def archive_current_session(self):
+        events = self.current_events()
+        if not events:
+            return None
+        started_at = events[0]['created_at'] or now_iso()
+        saved_at = now_iso()
+        spin_count = sum(1 for event in events if event['type'] == 'spin')
+        filename = f'{format_file_time(started_at)}_{format_file_time(saved_at)}_{spin_count}.json'
+        path = self.logs_dir / filename
+        current = {
+            'id': 'current',
+            'started_at': started_at,
+            'events': events,
+            'is_current': True,
         }
-
-    def state(self):
-        prediction = self.prediction()
-        return {
-            'last20': self.last_feed(),
-            'top3': prediction['top3'],
-            'colors': prediction['colors'],
-            'groups': prediction['groups'],
-            'zero_probability': prediction['zero_probability'],
-            'double_zero_probability': prediction['double_zero_probability'],
-            'number_probabilities': prediction['number_probabilities'],
-            'absence': prediction['absence'],
-            'pattern': prediction['pattern'],
-            'stats': self.stats(),
+        payload = {
+            'started_at': started_at,
+            'saved_at': saved_at,
+            'stats': self.stats_from_events(events),
+            'events': events,
         }
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        self.clear_current()
+        self._logs_signature = None
+        return path
+
+    def export(self, data_dir=None):
+        return self.archive_current_session()
 
     def events(self):
-        rows = self.conn.execute(
-            'SELECT id, type, number, prediction, prediction_top3, missed, created_at'
-            ' FROM events ORDER BY id'
-        ).fetchall()
-        return [
-            {
-                'id': row[0],
-                'type': row[1],
-                'number': row[2],
-                'prediction': row[3],
-                'prediction_top3': json.loads(row[4]) if row[4] else [],
-                'missed': row[5],
-                'created_at': row[6],
-            }
-            for row in rows
-        ]
-
-    def export(self, data_dir):
-        data_dir = Path(data_dir)
-        data_dir.mkdir(parents=True, exist_ok=True)
-        payload = {
-            'exported_at': now_iso(),
-            'stats': self.stats(),
-            'events': self.events(),
-        }
-        name = f"session_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
-        path = data_dir / name
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-        return path
+        return self.current_events()
 
 
 class RouletteHandler(BaseHTTPRequestHandler):
     db = None
-    data_dir = None
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path == '/api/state':
-            self.send_json(self.db.state())
+            self.send_json(self.db.build_state())
         elif path in ('/', '/index.html'):
             self.send_file(STATIC_DIR / 'index.html')
         elif path.startswith('/static/'):
@@ -349,8 +580,14 @@ class RouletteHandler(BaseHTTPRequestHandler):
             elif path == '/api/undo':
                 self.send_json(self.db.undo_last())
             elif path == '/api/export':
-                export_path = self.db.export(self.data_dir)
-                self.send_json({'exported': export_path.name, 'path': str(export_path)})
+                export_path = self.db.archive_current_session()
+                self.send_json(
+                    {
+                        'exported': export_path.name if export_path else None,
+                        'path': str(export_path) if export_path else None,
+                        'state': self.db.build_state(),
+                    }
+                )
             else:
                 self.send_json({'error': 'Not found'}, 404)
         except ValueError as error:
@@ -391,11 +628,10 @@ def main():
     data_dir = Path(os.environ.get('ROULETTE_DATA_DIR', BASE_DIR / 'data'))
     data_dir.mkdir(parents=True, exist_ok=True)
     db = RouletteDB(data_dir / 'roulette.db')
-    db.add_session_marker()
+    db.archive_current_session()
     RouletteHandler.db = db
-    RouletteHandler.data_dir = data_dir
-    server = HTTPServer(('127.0.0.1', port), RouletteHandler)
     url = f'http://127.0.0.1:{port}'
+    server = HTTPServer(('127.0.0.1', port), RouletteHandler)
     print(f'Откройте {url} в браузере. Для остановки нажмите Ctrl+C.')
     try:
         webbrowser.open(url)
@@ -407,8 +643,11 @@ def main():
         pass
     finally:
         server.server_close()
-        export_path = db.export(data_dir)
-        print(f'Сессия завершена. Данные экспортированы в {export_path}')
+        export_path = db.archive_current_session()
+        if export_path:
+            print(f'Сессия сохранена в {export_path}')
+        else:
+            print('Сессия завершена. Новых данных для экспорта нет.')
         db.close()
 
 

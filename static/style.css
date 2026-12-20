@@ -123,6 +123,27 @@ main {
   font-weight: bold;
 }
 
+.groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: #a7b0ba;
+}
+
+.group-prob {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #252e38;
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.group-value {
+  font-weight: bold;
+  color: #e8e8e8;
+}
+
 .next-prediction {
   margin: 12px 0 0;
   color: #f0c060;

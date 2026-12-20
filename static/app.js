@@ -46,7 +46,7 @@ function updateCells(state) {
       ? state.number_probabilities[number]
       : null;
     probabilityElement.textContent =
-      probability === null || probability === undefined ? '' : `${probability}%`;
+      probability === null || probability === undefined ? '' : formatPercent(probability);
     button.classList.remove('gold', 'silver', 'bright', 'blue-outline');
     if (probability !== null && probability !== undefined) {
       if (probability > 80) button.classList.add('gold');
@@ -93,6 +93,16 @@ async function sendSkip() {
   }
 }
 
+async function undoLast() {
+  try {
+    const state = await post('/api/undo');
+    render(state);
+    setStatus(state.undone ? 'Последнее действие отменено' : 'Нечего отменять');
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
 async function exportSession() {
   try {
     const data = await post('/api/export');
@@ -110,7 +120,7 @@ function numberChip(number, extraClass) {
 }
 
 function formatPercent(value) {
-  return value === null ? '—' : `${value}%`;
+  return value === null ? '—' : `${Number(value).toFixed(1)}%`;
 }
 
 function renderTop3(top3) {
@@ -129,7 +139,7 @@ function renderTop3(top3) {
     place.textContent = `${index + 1}`;
     const probability = document.createElement('span');
     probability.className = 'top-probability';
-    probability.textContent = `${item.probability}%`;
+    probability.textContent = formatPercent(item.probability);
     const count = document.createElement('span');
     count.className = 'top-count';
     count.textContent = `совпадений: ${item.count}`;
@@ -141,7 +151,7 @@ function renderTop3(top3) {
   });
   const first = top3[0];
   document.getElementById('next-prediction').textContent =
-    `Следующий прогноз: число ${first.number} (${first.probability}%) — ${first.pattern}.`;
+    `Следующий прогноз: число ${first.number} (${formatPercent(first.probability)}) — ${first.pattern}.`;
 }
 
 function renderColors(colors) {
@@ -158,7 +168,28 @@ function renderColors(colors) {
     label.textContent = COLOR_TITLES[item.color];
     const value = document.createElement('span');
     value.className = 'color-value';
-    value.textContent = `${item.probability}%`;
+    value.textContent = formatPercent(item.probability);
+    element.append(label, value);
+    container.append(element);
+  }
+}
+
+function renderGroups(groups) {
+  const container = document.getElementById('groups');
+  container.replaceChildren();
+  if (!groups.length) {
+    container.textContent = 'Недостаточно данных.';
+    return;
+  }
+  for (const group of groups) {
+    const element = document.createElement('div');
+    element.className = 'group-prob';
+    const label = document.createElement('span');
+    label.className = 'group-label';
+    label.textContent = group.label;
+    const value = document.createElement('span');
+    value.className = 'group-value';
+    value.textContent = formatPercent(group.probability);
     element.append(label, value);
     container.append(element);
   }
@@ -212,6 +243,7 @@ function renderFeed(last20) {
 function render(state) {
   renderTop3(state.top3);
   renderColors(state.colors);
+  renderGroups(state.groups);
   renderZeros(state);
   renderStats(state.stats);
   renderFeed(state.last20);
@@ -228,6 +260,7 @@ async function loadState() {
 }
 
 buildTable();
+document.getElementById('undo-btn').addEventListener('click', undoLast);
 document.getElementById('skip-btn').addEventListener('click', sendSkip);
 document.getElementById('export-btn').addEventListener('click', exportSession);
 loadState();

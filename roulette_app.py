@@ -13,6 +13,18 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
 FEED_SIZE = 20
 PATTERN_BONUS_PER_LENGTH = 5
+GROUPS = [
+    ('dozen_1', '1-я треть (1–12)', set(range(1, 13))),
+    ('dozen_2', '2-я треть (13–24)', set(range(13, 25))),
+    ('dozen_3', '3-я треть (25–36)', set(range(25, 37))),
+    ('row_1', '1-я строка', {1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34}),
+    ('row_2', '2-я строка', {2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35}),
+    ('row_3', '3-я строка', {3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36}),
+    ('even', 'Чётные', set(range(2, 37, 2))),
+    ('odd', 'Нечётные', set(range(1, 37, 2))),
+    ('low', '1–18', set(range(1, 19))),
+    ('high', '19–36', set(range(19, 37))),
+]
 
 CONTENT_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -87,6 +99,7 @@ class RouletteDB:
             return {
                 'top3': [],
                 'colors': [],
+                'groups': [],
                 'zero_probability': None,
                 'double_zero_probability': None,
                 'number_probabilities': {number: None for number in NUMBERS},
@@ -106,7 +119,7 @@ class RouletteDB:
                 scores[number] += bonus
         total_score = sum(scores.values())
         number_probabilities = {
-            number: round(100 * scores[number] / total_score, 4) for number in NUMBERS
+            number: round(100 * scores[number] / total_score, 1) for number in NUMBERS
         }
         ordered = sorted(NUMBERS, key=lambda number: (-scores[number], NUMBERS.index(number)))
         top3 = [
@@ -122,8 +135,18 @@ class RouletteDB:
         for number in NUMBERS:
             color_probabilities[color_of(number)] += 100 * scores[number] / total_score
         colors = [
-            {'color': color, 'probability': round(color_probabilities[color], 4)}
+            {'color': color, 'probability': round(color_probabilities[color], 1)}
             for color in ('red', 'black', 'green')
+        ]
+        groups = [
+            {
+                'id': group_id,
+                'label': group_label,
+                'probability': round(
+                    sum(100 * scores[str(number)] / total_score for number in members), 1
+                ),
+            }
+            for group_id, group_label, members in GROUPS
         ]
         absence = {}
         for number in NUMBERS:
@@ -134,6 +157,7 @@ class RouletteDB:
         return {
             'top3': top3,
             'colors': colors,
+            'groups': groups,
             'zero_probability': number_probabilities['0'],
             'double_zero_probability': number_probabilities['00'],
             'number_probabilities': number_probabilities,
@@ -162,6 +186,16 @@ class RouletteDB:
         )
         self.conn.commit()
         return self.state()
+
+    def undo_last(self):
+        row = self.conn.execute('SELECT MAX(id) FROM events').fetchone()
+        undone = row[0] is not None
+        if undone:
+            self.conn.execute('DELETE FROM events WHERE id = ?', (row[0],))
+            self.conn.commit()
+        state = self.state()
+        state['undone'] = undone
+        return state
 
     def last_feed(self):
         rows = self.conn.execute(
@@ -207,6 +241,7 @@ class RouletteDB:
             'last20': self.last_feed(),
             'top3': prediction['top3'],
             'colors': prediction['colors'],
+            'groups': prediction['groups'],
             'zero_probability': prediction['zero_probability'],
             'double_zero_probability': prediction['double_zero_probability'],
             'number_probabilities': prediction['number_probabilities'],
@@ -268,6 +303,8 @@ class RouletteHandler(BaseHTTPRequestHandler):
                 self.send_json(self.db.add_spin(self.read_body().get('number')))
             elif path == '/api/skip':
                 self.send_json(self.db.add_skip())
+            elif path == '/api/undo':
+                self.send_json(self.db.undo_last())
             elif path == '/api/export':
                 export_path = self.db.export(self.data_dir)
                 self.send_json({'exported': export_path.name, 'path': str(export_path)})

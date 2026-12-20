@@ -1,0 +1,2 @@
+- name: PRscribe
+  uses: ozeydi/prscribe@v1.0.0

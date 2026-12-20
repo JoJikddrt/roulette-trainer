@@ -101,13 +101,16 @@ function renderTop3(top3) {
     probability.textContent = `${item.probability}%`;
     const count = document.createElement('span');
     count.className = 'top-count';
-    count.textContent = `выпало ${item.count} раз`;
-    card.append(place, numberChip(item.number), probability, count);
+    count.textContent = `совпадений: ${item.count}`;
+    const pattern = document.createElement('span');
+    pattern.className = 'top-pattern';
+    pattern.textContent = item.pattern || '';
+    card.append(place, numberChip(item.number), probability, count, pattern);
     container.append(card);
   });
   const first = top3[0];
   document.getElementById('next-prediction').textContent =
-    `Следующий прогноз программы: число ${first.number} (вероятность ${first.probability}%).`;
+    `Следующий прогноз: число ${first.number} (${first.probability}%) — ${first.pattern}.`;
 }
 
 function renderStats(stats) {

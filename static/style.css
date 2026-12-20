@@ -74,6 +74,19 @@ main {
   font-size: 13px;
 }
 
+.top-pattern {
+  width: 100%;
+  color: #8fa3b8;
+  font-size: 12px;
+}
+
+.disclaimer {
+  margin: 10px 0 0;
+  color: #a7b0ba;
+  font-size: 13px;
+  max-width: 700px;
+}
+
 .next-prediction {
   margin: 12px 0 0;
   color: #f0c060;

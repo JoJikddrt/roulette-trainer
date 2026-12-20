@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 NUMBERS = ['0', '00'] + [str(n) for n in range(1, 37)]
+RED = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36}
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
 FEED_SIZE = 20
@@ -21,6 +22,18 @@ CONTENT_TYPES = {
 
 def now_iso():
     return datetime.now().isoformat(timespec='seconds')
+
+
+def color_of(number):
+    if number in ('0', '00'):
+        return 'green'
+    return 'red' if int(number) in RED else 'black'
+
+
+def parity_of(number):
+    if number in ('0', '00'):
+        return 'zero'
+    return 'odd' if int(number) % 2 else 'even'
 
 
 class RouletteDB:
@@ -46,24 +59,69 @@ class RouletteDB:
         ).fetchall()
         return {number: count for number, count in rows}
 
-    def top(self, counts, total, limit=3):
+    def top(self, counts, total, limit=3, pattern='общая частота'):
         ordered = sorted(counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0])))
         return [
             {
                 'number': number,
                 'count': count,
                 'probability': round(100 * count / total, 1),
+                'pattern': pattern,
             }
             for number, count in ordered[:limit]
         ]
+
+    def spin_sequence(self):
+        rows = self.conn.execute(
+            "SELECT number FROM events WHERE type = 'spin' ORDER BY id"
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def pattern_top(self, seq, limit=3):
+        if len(seq) < 2:
+            return []
+        views = [
+            ('числам', seq),
+            ('цветам', [color_of(number) for number in seq]),
+            ('чётности', [parity_of(number) for number in seq]),
+        ]
+        for view_name, view in views:
+            max_length = min(4, len(seq) - 1)
+            for length in range(max_length, 0, -1):
+                suffix = view[-length:]
+                followers = []
+                for start in range(0, len(seq) - length):
+                    if view[start:start + length] == suffix:
+                        followers.append(seq[start + length])
+                if followers:
+                    counts = {}
+                    for number in followers:
+                        counts[number] = counts.get(number, 0) + 1
+                    total = len(followers)
+                    ordered = sorted(
+                        counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0]))
+                    )
+                    label = f'шаблон по {view_name}, длина {length}'
+                    return [
+                        {
+                            'number': number,
+                            'count': count,
+                            'probability': round(100 * count / total, 1),
+                            'pattern': label,
+                        }
+                        for number, count in ordered[:limit]
+                    ]
+        return []
 
     def add_spin(self, number):
         number = str(number)
         if number not in NUMBERS:
             raise ValueError(f'Недопустимое число: {number}')
-        counts = self.counts()
-        total = sum(counts.values())
-        top = self.top(counts, total) if total else []
+        top = self.pattern_top(self.spin_sequence())
+        if not top:
+            counts = self.counts()
+            total = sum(counts.values())
+            top = self.top(counts, total) if total else []
         prediction = top[0]['number'] if top else None
         prediction_top3 = [item['number'] for item in top]
         self.conn.execute(
@@ -120,11 +178,14 @@ class RouletteDB:
         }
 
     def state(self):
-        counts = self.counts()
-        total = sum(counts.values())
+        top3 = self.pattern_top(self.spin_sequence())
+        if not top3:
+            counts = self.counts()
+            total = sum(counts.values())
+            top3 = self.top(counts, total) if total else []
         return {
             'last20': self.last_feed(),
-            'top3': self.top(counts, total) if total else [],
+            'top3': top3,
             'stats': self.stats(),
         }
 

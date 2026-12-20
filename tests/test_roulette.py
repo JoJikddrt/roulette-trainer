@@ -87,6 +87,29 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(payload['stats']['total_skips'], 1)
         self.assertEqual(payload['events'][1]['prediction'], '5')
 
+    def test_sequence_pattern_prediction(self):
+        for number in ['5', '9', '5', '9']:
+            state = self.db.add_spin(number)
+        top3 = state['top3']
+        self.assertEqual(top3[0]['number'], '5')
+        self.assertEqual(top3[0]['probability'], 100.0)
+        self.assertIn('длина 2', top3[0]['pattern'])
+        state = self.db.add_spin('5')
+        stats = state['stats']
+        self.assertEqual(stats['predictions'], 4)
+        self.assertEqual(stats['correct_predictions'], 2)
+
+    def test_color_pattern_when_numbers_do_not_repeat(self):
+        for number in ['1', '2', '3', '4', '5']:
+            state = self.db.add_spin(number)
+        self.assertEqual(state['top3'][0]['number'], '4')
+        self.assertIn('цветам', state['top3'][0]['pattern'])
+
+    def test_fallback_to_frequency_without_patterns(self):
+        for number in ['1', '2', '0']:
+            state = self.db.add_spin(number)
+        self.assertEqual(state['top3'][0]['pattern'], 'общая частота')
+
 
 if __name__ == '__main__':
     unittest.main()

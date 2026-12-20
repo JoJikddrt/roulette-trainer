@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from roulette_app import RouletteDB
+from roulette_app import NUMBERS, RouletteDB
 
 
 class RouletteDBTest(unittest.TestCase):
@@ -19,6 +19,12 @@ class RouletteDBTest(unittest.TestCase):
         self.db.close()
         self.tmp.cleanup()
 
+    def add_spins(self, numbers):
+        state = None
+        for number in numbers:
+            state = self.db.add_spin(number)
+        return state
+
     def test_first_spin_has_no_prediction(self):
         state = self.db.add_spin('5')
         self.assertEqual(state['last20'], ['5'])
@@ -28,9 +34,7 @@ class RouletteDBTest(unittest.TestCase):
 
     def test_prediction_and_accuracy(self):
         self.db.add_spin('5')
-        state = self.db.add_spin('5')
-        self.assertEqual(state['stats']['predictions'], 1)
-        self.assertEqual(state['stats']['correct_predictions'], 1)
+        self.db.add_spin('5')
         state = self.db.add_spin('7')
         stats = state['stats']
         self.assertEqual(stats['predictions'], 2)
@@ -38,14 +42,43 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(stats['accuracy_percent'], 50.0)
         self.assertEqual(stats['top3_hits'], 1)
 
-    def test_top3_probabilities(self):
-        for number in ['1', '1', '2', '00']:
-            state = self.db.add_spin(number)
+    def test_top3_highest_probability(self):
+        state = self.add_spins(['1', '1', '2', '00'])
         top3 = state['top3']
         self.assertEqual([item['number'] for item in top3], ['1', '00', '2'])
-        self.assertEqual(top3[0]['probability'], 50.0)
-        self.assertEqual(top3[0]['count'], 2)
-        self.assertEqual(top3[1]['probability'], 25.0)
+        self.assertEqual([item['probability'] for item in top3], [7.1429, 4.7619, 4.7619])
+
+    def test_top3_tie_breaking(self):
+        state = self.add_spins(['5', '9', '5', '9'])
+        self.assertEqual([item['number'] for item in state['top3']], ['5', '9', '0'])
+        self.assertEqual(state['top3'][0]['probability'], 7.1429)
+        self.assertEqual(state['top3'][2]['probability'], 2.381)
+
+    def test_prediction_stats_over_sequence(self):
+        state = self.add_spins(['5', '9', '5', '9', '5'])
+        self.assertEqual(state['stats']['predictions'], 4)
+        self.assertEqual(state['stats']['correct_predictions'], 2)
+
+    def test_every_number_has_nonzero_probability(self):
+        state = self.add_spins(['1', '2', '0'])
+        probabilities = state['number_probabilities']
+        self.assertEqual(set(probabilities), set(NUMBERS))
+        self.assertTrue(all(value > 0 for value in probabilities.values()))
+        self.assertEqual(probabilities['1'], 4.878)
+        self.assertEqual(probabilities['0'], 4.878)
+        self.assertEqual(probabilities['36'], 2.439)
+        self.assertEqual(state['zero_probability'], 4.878)
+        self.assertEqual(state['double_zero_probability'], 2.439)
+        self.assertEqual(state['pattern'], 'вся история')
+
+    def test_colors_from_history(self):
+        state = self.add_spins(['5', '9', '5', '9'])
+        colors = {item['color']: item['probability'] for item in state['colors']}
+        self.assertEqual(colors['red'], 52.381)
+        self.assertEqual(colors['black'], 42.8571)
+        self.assertEqual(colors['green'], 4.7619)
+        self.assertEqual(state['zero_probability'], 2.381)
+        self.assertEqual(state['double_zero_probability'], 2.381)
 
     def test_skip_does_not_affect_spins(self):
         self.db.add_spin('3')
@@ -54,11 +87,11 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(stats['total_spins'], 1)
         self.assertEqual(stats['total_skips'], 1)
         self.assertEqual(state['last20'], ['3'])
-        self.assertEqual(state['top3'][0]['probability'], 100.0)
+        self.assertEqual(state['top3'][0]['number'], '3')
+        self.assertEqual(state['top3'][0]['probability'], 5.1282)
 
     def test_feed_limited_to_last_20(self):
-        for index in range(25):
-            state = self.db.add_spin(str(index % 36 + 1))
+        state = self.add_spins([str(index % 36 + 1) for index in range(25)])
         self.assertEqual(len(state['last20']), 20)
         self.assertEqual(state['last20'][-1], '25')
         self.assertEqual(state['last20'][0], '6')
@@ -75,6 +108,22 @@ class RouletteDBTest(unittest.TestCase):
         state = self.db.add_spin('00')
         self.assertEqual(state['stats']['total_spins'], 2)
 
+    def test_number_probabilities_and_absence(self):
+        state = self.add_spins(['1', '2', '0'])
+        self.assertEqual(state['number_probabilities']['1'], 4.878)
+        self.assertEqual(state['number_probabilities']['0'], 4.878)
+        self.assertEqual(state['number_probabilities']['36'], 2.439)
+        self.assertEqual(state['absence']['0'], 0)
+        self.assertEqual(state['absence']['2'], 1)
+        self.assertEqual(state['absence']['1'], 2)
+        self.assertEqual(state['absence']['3'], 3)
+
+    def test_absence_over_100_spins(self):
+        state = self.add_spins(['5'] * 101)
+        self.assertEqual(state['absence']['5'], 0)
+        self.assertEqual(state['absence']['6'], 101)
+        self.assertGreater(state['absence']['6'], 100)
+
     def test_export_writes_json_file(self):
         self.db.add_spin('5')
         self.db.add_spin('5')
@@ -86,69 +135,6 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(payload['stats']['total_spins'], 2)
         self.assertEqual(payload['stats']['total_skips'], 1)
         self.assertEqual(payload['events'][1]['prediction'], '5')
-
-    def test_sequence_pattern_prediction(self):
-        for number in ['5', '9', '5', '9']:
-            state = self.db.add_spin(number)
-        top3 = state['top3']
-        self.assertEqual(top3[0]['number'], '5')
-        self.assertEqual(top3[0]['probability'], 100.0)
-        self.assertIn('длина 2', top3[0]['pattern'])
-        state = self.db.add_spin('5')
-        stats = state['stats']
-        self.assertEqual(stats['predictions'], 4)
-        self.assertEqual(stats['correct_predictions'], 2)
-
-    def test_color_pattern_when_numbers_do_not_repeat(self):
-        for number in ['1', '2', '3', '4', '5']:
-            state = self.db.add_spin(number)
-        self.assertEqual(state['top3'][0]['number'], '4')
-        self.assertIn('цветам', state['top3'][0]['pattern'])
-
-    def test_fallback_to_frequency_without_patterns(self):
-        for number in ['1', '2', '0']:
-            state = self.db.add_spin(number)
-        self.assertEqual(state['top3'][0]['pattern'], 'общая частота')
-
-    def test_color_and_zero_probabilities(self):
-        for number in ['1', '2', '0']:
-            state = self.db.add_spin(number)
-        colors = {item['color']: item['probability'] for item in state['colors']}
-        self.assertEqual(colors['red'], 33.3)
-        self.assertEqual(colors['black'], 33.3)
-        self.assertEqual(colors['green'], 33.3)
-        self.assertEqual(state['zero_probability'], 33.3)
-        self.assertEqual(state['double_zero_probability'], 0.0)
-        self.assertEqual(state['pattern'], 'общая частота')
-
-    def test_pattern_drives_color_and_zero_probabilities(self):
-        for number in ['5', '9', '5', '9']:
-            state = self.db.add_spin(number)
-        colors = {item['color']: item['probability'] for item in state['colors']}
-        self.assertEqual(colors['red'], 100.0)
-        self.assertEqual(colors['black'], 0.0)
-        self.assertEqual(colors['green'], 0.0)
-        self.assertEqual(state['zero_probability'], 0.0)
-        self.assertEqual(state['double_zero_probability'], 0.0)
-        self.assertIn('числам', state['pattern'])
-
-    def test_number_probabilities_and_absence(self):
-        for number in ['1', '2', '0']:
-            state = self.db.add_spin(number)
-        self.assertEqual(state['number_probabilities']['1'], 33.3)
-        self.assertEqual(state['number_probabilities']['0'], 33.3)
-        self.assertEqual(state['number_probabilities']['36'], 0.0)
-        self.assertEqual(state['absence']['0'], 0)
-        self.assertEqual(state['absence']['2'], 1)
-        self.assertEqual(state['absence']['1'], 2)
-        self.assertEqual(state['absence']['3'], 3)
-
-    def test_absence_over_100_spins(self):
-        for _ in range(101):
-            state = self.db.add_spin('5')
-        self.assertEqual(state['absence']['5'], 0)
-        self.assertEqual(state['absence']['6'], 101)
-        self.assertGreater(state['absence']['6'], 100)
 
 
 if __name__ == '__main__':

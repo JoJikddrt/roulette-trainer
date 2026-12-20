@@ -30,12 +30,6 @@ def color_of(number):
     return 'red' if int(number) in RED else 'black'
 
 
-def parity_of(number):
-    if number in ('0', '00'):
-        return 'zero'
-    return 'odd' if int(number) % 2 else 'even'
-
-
 class RouletteDB:
     def __init__(self, db_path):
         self.conn = sqlite3.connect(str(db_path))
@@ -59,34 +53,10 @@ class RouletteDB:
         ).fetchall()
         return [row[0] for row in rows]
 
-    def pattern_followers(self, seq):
-        if len(seq) < 2:
-            return None
-        views = [
-            ('числам', seq),
-            ('цветам', [color_of(number) for number in seq]),
-            ('чётности', [parity_of(number) for number in seq]),
-        ]
-        for view_name, view in views:
-            max_length = min(4, len(seq) - 1)
-            for length in range(max_length, 0, -1):
-                suffix = view[-length:]
-                followers = []
-                for start in range(0, len(seq) - length):
-                    if view[start:start + length] == suffix:
-                        followers.append(seq[start + length])
-                if followers:
-                    return followers, f'шаблон по {view_name}, длина {length}'
-        return None
-
     def prediction(self):
         seq = self.spin_sequence()
-        found = self.pattern_followers(seq)
-        if found is not None:
-            followers, label = found
-        else:
-            followers, label = seq, 'общая частота'
-        if not followers:
+        total_spins = len(seq)
+        if total_spins == 0:
             return {
                 'top3': [],
                 'colors': [],
@@ -94,31 +64,39 @@ class RouletteDB:
                 'double_zero_probability': None,
                 'number_probabilities': {number: None for number in NUMBERS},
                 'absence': {number: 0 for number in NUMBERS},
-                'pattern': label,
+                'pattern': 'нет данных',
             }
-        total = len(followers)
-        counts = {}
+        counts = {number: 0 for number in NUMBERS}
         color_counts = {'red': 0, 'black': 0, 'green': 0}
-        for number in followers:
-            counts[number] = counts.get(number, 0) + 1
+        for number in seq:
+            counts[number] += 1
             color_counts[color_of(number)] += 1
-        ordered = sorted(counts.items(), key=lambda item: (-item[1], NUMBERS.index(item[0])))
+        denominator = total_spins + len(NUMBERS)
+        number_probabilities = {
+            number: round(100 * (counts[number] + 1) / denominator, 4)
+            for number in NUMBERS
+        }
+        label = 'вся история'
+        ordered = sorted(NUMBERS, key=lambda number: (-counts[number], NUMBERS.index(number)))
         top3 = [
             {
                 'number': number,
-                'count': count,
-                'probability': round(100 * count / total, 1),
+                'count': counts[number],
+                'probability': number_probabilities[number],
                 'pattern': label,
             }
-            for number, count in ordered[:3]
+            for number in ordered[:3]
         ]
+        color_sizes = {'red': len(RED), 'black': 36 - len(RED), 'green': 2}
         colors = [
-            {'color': color, 'probability': round(100 * color_counts[color] / total, 1)}
+            {
+                'color': color,
+                'probability': round(
+                    100 * (color_counts[color] + color_sizes[color]) / denominator, 4
+                ),
+            }
             for color in ('red', 'black', 'green')
         ]
-        number_probabilities = {
-            number: round(100 * counts.get(number, 0) / total, 1) for number in NUMBERS
-        }
         absence = {}
         for number in NUMBERS:
             last_index = max(
@@ -128,8 +106,8 @@ class RouletteDB:
         return {
             'top3': top3,
             'colors': colors,
-            'zero_probability': round(100 * counts.get('0', 0) / total, 1),
-            'double_zero_probability': round(100 * counts.get('00', 0) / total, 1),
+            'zero_probability': number_probabilities['0'],
+            'double_zero_probability': number_probabilities['00'],
             'number_probabilities': number_probabilities,
             'absence': absence,
             'pattern': label,

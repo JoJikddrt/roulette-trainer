@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import sys
+import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -394,7 +395,12 @@ def main():
     RouletteHandler.db = db
     RouletteHandler.data_dir = data_dir
     server = HTTPServer(('127.0.0.1', port), RouletteHandler)
-    print(f'Откройте http://127.0.0.1:{port} в браузере. Для остановки нажмите Ctrl+C.')
+    url = f'http://127.0.0.1:{port}'
+    print(f'Откройте {url} в браузере. Для остановки нажмите Ctrl+C.')
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:

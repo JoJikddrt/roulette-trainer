@@ -48,22 +48,31 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual([item['number'] for item in top3], ['1', '00', '2'])
         self.assertEqual([item['probability'] for item in top3], [7.1429, 4.7619, 4.7619])
 
-    def test_top3_tie_breaking(self):
+    def test_top3_tie_breaking_with_pattern_bonus(self):
         state = self.add_spins(['5', '9', '5', '9'])
         self.assertEqual([item['number'] for item in state['top3']], ['5', '9', '0'])
-        self.assertEqual(state['top3'][0]['probability'], 7.1429)
-        self.assertEqual(state['top3'][2]['probability'], 2.381)
+        self.assertEqual([item['probability'] for item in state['top3']], [25.0, 5.7692, 1.9231])
+        self.assertIn('длина 2', state['pattern'])
 
     def test_prediction_stats_over_sequence(self):
         state = self.add_spins(['5', '9', '5', '9', '5'])
         self.assertEqual(state['stats']['predictions'], 4)
         self.assertEqual(state['stats']['correct_predictions'], 2)
 
+    def test_sequence_pattern_gives_significant_bonus(self):
+        state = self.add_spins(['2', '18', '32', '7', '2', '18', '32', '9', '2', '18'])
+        self.assertEqual(state['top3'][0]['number'], '32')
+        self.assertEqual(state['top3'][0]['probability'], 33.8235)
+        self.assertEqual(state['number_probabilities']['32'], 33.8235)
+        self.assertGreater(state['number_probabilities']['32'], 30)
+        self.assertIn('шаблон по числам, длина 2', state['pattern'])
+
     def test_every_number_has_nonzero_probability(self):
         state = self.add_spins(['1', '2', '0'])
         probabilities = state['number_probabilities']
         self.assertEqual(set(probabilities), set(NUMBERS))
         self.assertTrue(all(value > 0 for value in probabilities.values()))
+        self.assertAlmostEqual(sum(probabilities.values()), 100, places=2)
         self.assertEqual(probabilities['1'], 4.878)
         self.assertEqual(probabilities['0'], 4.878)
         self.assertEqual(probabilities['36'], 2.439)
@@ -72,13 +81,13 @@ class RouletteDBTest(unittest.TestCase):
         self.assertEqual(state['pattern'], 'вся история')
 
     def test_colors_from_history(self):
-        state = self.add_spins(['5', '9', '5', '9'])
+        state = self.add_spins(['1', '2', '0'])
         colors = {item['color']: item['probability'] for item in state['colors']}
-        self.assertEqual(colors['red'], 52.381)
-        self.assertEqual(colors['black'], 42.8571)
-        self.assertEqual(colors['green'], 4.7619)
-        self.assertEqual(state['zero_probability'], 2.381)
-        self.assertEqual(state['double_zero_probability'], 2.381)
+        self.assertEqual(colors['red'], 46.3415)
+        self.assertEqual(colors['black'], 46.3415)
+        self.assertEqual(colors['green'], 7.3171)
+        self.assertEqual(state['zero_probability'], 4.878)
+        self.assertEqual(state['double_zero_probability'], 2.439)
 
     def test_skip_does_not_affect_spins(self):
         self.db.add_spin('3')

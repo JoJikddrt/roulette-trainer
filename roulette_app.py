@@ -12,6 +12,7 @@ RED = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36}
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / 'static'
 FEED_SIZE = 20
+PATTERN_BONUS_PER_LENGTH = 5
 
 CONTENT_TYPES = {
     '.html': 'text/html; charset=utf-8',
@@ -28,6 +29,12 @@ def color_of(number):
     if number in ('0', '00'):
         return 'green'
     return 'red' if int(number) in RED else 'black'
+
+
+def parity_of(number):
+    if number in ('0', '00'):
+        return 'zero'
+    return 'odd' if int(number) % 2 else 'even'
 
 
 class RouletteDB:
@@ -53,10 +60,30 @@ class RouletteDB:
         ).fetchall()
         return [row[0] for row in rows]
 
+    def pattern_followers(self, seq):
+        if len(seq) < 2:
+            return None
+        views = [
+            ('числам', seq),
+            ('цветам', [color_of(number) for number in seq]),
+            ('чётности', [parity_of(number) for number in seq]),
+        ]
+        for view_name, view in views:
+            max_length = min(4, len(seq) - 1)
+            for length in range(max_length, 0, -1):
+                suffix = view[-length:]
+                followers = []
+                for start in range(0, len(seq) - length):
+                    if view[start:start + length] == suffix:
+                        followers.append(seq[start + length])
+                if followers:
+                    label = f'шаблон по {view_name}, длина {length}'
+                    return followers, label, length
+        return None
+
     def prediction(self):
         seq = self.spin_sequence()
-        total_spins = len(seq)
-        if total_spins == 0:
+        if not seq:
             return {
                 'top3': [],
                 'colors': [],
@@ -67,17 +94,21 @@ class RouletteDB:
                 'pattern': 'нет данных',
             }
         counts = {number: 0 for number in NUMBERS}
-        color_counts = {'red': 0, 'black': 0, 'green': 0}
         for number in seq:
             counts[number] += 1
-            color_counts[color_of(number)] += 1
-        denominator = total_spins + len(NUMBERS)
-        number_probabilities = {
-            number: round(100 * (counts[number] + 1) / denominator, 4)
-            for number in NUMBERS
-        }
+        scores = {number: counts[number] + 1 for number in NUMBERS}
         label = 'вся история'
-        ordered = sorted(NUMBERS, key=lambda number: (-counts[number], NUMBERS.index(number)))
+        found = self.pattern_followers(seq)
+        if found is not None:
+            followers, label, length = found
+            bonus = length * PATTERN_BONUS_PER_LENGTH
+            for number in followers:
+                scores[number] += bonus
+        total_score = sum(scores.values())
+        number_probabilities = {
+            number: round(100 * scores[number] / total_score, 4) for number in NUMBERS
+        }
+        ordered = sorted(NUMBERS, key=lambda number: (-scores[number], NUMBERS.index(number)))
         top3 = [
             {
                 'number': number,
@@ -87,14 +118,11 @@ class RouletteDB:
             }
             for number in ordered[:3]
         ]
-        color_sizes = {'red': len(RED), 'black': 36 - len(RED), 'green': 2}
+        color_probabilities = {'red': 0.0, 'black': 0.0, 'green': 0.0}
+        for number in NUMBERS:
+            color_probabilities[color_of(number)] += 100 * scores[number] / total_score
         colors = [
-            {
-                'color': color,
-                'probability': round(
-                    100 * (color_counts[color] + color_sizes[color]) / denominator, 4
-                ),
-            }
+            {'color': color, 'probability': round(color_probabilities[color], 4)}
             for color in ('red', 'black', 'green')
         ]
         absence = {}
